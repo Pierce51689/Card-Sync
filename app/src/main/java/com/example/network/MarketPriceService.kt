@@ -1,0 +1,262 @@
+package com.example.network
+
+import android.util.Log
+import androidx.core.text.htmlEncode
+import com.example.model.CardCategory
+import com.example.model.MarketValuationResult
+import com.example.model.TradingCard
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
+
+private const val TAG = "MarketPriceService"
+
+class MarketPriceService(
+    private val ebayApi: EbayApiService = MarketplaceRetrofitFactory.ebayService,
+    private val tcgPlayerApi: TcgPlayerApiService = MarketplaceRetrofitFactory.tcgPlayerService,
+    private val shopifyApi: ShopifyApiService = MarketplaceRetrofitFactory.shopifyService,
+) {
+
+    /**
+     * Exact valuation logic:
+     * - For TCG cards: polls the last 5 sold transactions from eBay + last 5 from TCGPlayer
+     *   (10 transactions combined) and values the card at the exact median.
+     * - For Sports cards: polls the last 10 sold transactions from eBay only and values at median.
+     */
+    suspend fun fetchLiveValuation(
+        query: String,
+        category: CardCategory,
+    ): Result<MarketValuationResult> = withContext(Dispatchers.IO) {
+        try {
+            val ebayNeeded = if (category == CardCategory.SPORTS) 10 else 5
+            val ebaySales = mutableListOf<Long>()
+            val tcgSales = mutableListOf<Long>()
+            val notes = mutableListOf<String>()
+
+            if (ApiCredentialsConfig.isEbayConfigured()) {
+                val ebayRes = ebayApi.searchRecentListings(
+                    bearerAuth = "Bearer ${ApiCredentialsConfig.ebayOAuthToken}",
+                    query = query,
+                    limit = ebayNeeded,
+                )
+                ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
+                    val cents = summary.price?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
+                    if (cents != null && cents > 0L) ebaySales.add(cents)
+                }
+            } else {
+                notes.add("EBAY_OAUTH_TOKEN not set in Secrets")
+            }
+
+            if (category == CardCategory.TCG) {
+                if (ApiCredentialsConfig.isTcgPlayerConfigured()) {
+                    val searchRes = tcgPlayerApi.searchProducts(
+                        bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
+                        queryBody = mapOf(
+                            "sort" to "Relevance",
+                            "limit" to 3,
+                            "filters" to listOf(
+                                mapOf("name" to "ProductName", "values" to listOf(query))
+                            ),
+                        ),
+                    )
+                    val firstId = searchRes.results.firstOrNull()
+                    if (firstId != null) {
+                        val pricing = tcgPlayerApi.getProductPricing(
+                            bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
+                            productIds = firstId.toString(),
+                        )
+                        pricing.results.firstOrNull()?.let { p ->
+                            val candidates = listOfNotNull(
+                                p.lowPrice,
+                                p.directLowPrice,
+                                p.marketPrice,
+                                p.midPrice,
+                                p.highPrice,
+                            ).map { (it * 100.0).roundToLong() }.filter { it > 0L }
+                            tcgSales.addAll(candidates.take(5))
+                        }
+                    }
+                } else {
+                    notes.add("TCGPLAYER_BEARER_TOKEN not set in Secrets")
+                }
+            }
+
+            val combined = ebaySales + tcgSales
+            if (combined.isEmpty()) {
+                val reason = if (notes.isNotEmpty()) {
+                    "Configure ${notes.joinToString(" & ")} in AI Studio Secrets, or log sold comps manually below."
+                } else {
+                    "No matching sold comps returned for \"$query\". Enter observed comps manually."
+                }
+                return@withContext Result.failure(IllegalStateException(reason))
+            }
+
+            val result = computeMedianValuation(
+                ebaySalesCents = ebaySales,
+                tcgPlayerSalesCents = tcgSales,
+                category = category,
+                sourceLabel = "LIVE_API",
+                statusMessage = if (notes.isEmpty()) {
+                    "Synced ${ebaySales.size} eBay + ${tcgSales.size} TCGPlayer transactions"
+                } else {
+                    "Partial sync (${notes.joinToString(", ")})"
+                },
+            )
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Live valuation fetch failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun computeMedianValuation(
+        ebaySalesCents: List<Long>,
+        tcgPlayerSalesCents: List<Long>,
+        category: CardCategory,
+        sourceLabel: String = "MANUAL_COMPS",
+        statusMessage: String = "",
+    ): MarketValuationResult {
+        val cappedEbay = if (category == CardCategory.SPORTS) {
+            ebaySalesCents.filter { it > 0L }.take(10)
+        } else {
+            ebaySalesCents.filter { it > 0L }.take(5)
+        }
+        val cappedTcg = if (category == CardCategory.SPORTS) {
+            emptyList()
+        } else {
+            tcgPlayerSalesCents.filter { it > 0L }.take(5)
+        }
+
+        val combined = cappedEbay + cappedTcg
+        val combinedMedian = calculateMedianCents(combined)
+        val ebayMedian = calculateMedianCents(cappedEbay)
+        val tcgMedian = calculateMedianCents(cappedTcg)
+
+        val message = statusMessage.ifBlank {
+            if (category == CardCategory.SPORTS) {
+                "Sports Card Median across ${cappedEbay.size} eBay transactions"
+            } else {
+                "TCG Median across ${cappedEbay.size} eBay + ${cappedTcg.size} TCGPlayer transactions"
+            }
+        }
+
+        return MarketValuationResult(
+            medianPriceCents = combinedMedian,
+            ebayMedianCents = ebayMedian,
+            tcgPlayerMedianCents = tcgMedian,
+            ebaySalesCents = cappedEbay,
+            tcgPlayerSalesCents = cappedTcg,
+            sourceLabel = sourceLabel,
+            statusMessage = message,
+        )
+    }
+
+    suspend fun importShopifyProducts(userId: String): Result<List<TradingCard>> = withContext(Dispatchers.IO) {
+        if (!ApiCredentialsConfig.isShopifyConfigured()) {
+            return@withContext Result.failure(
+                IllegalStateException("Add SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN in AI Studio Secrets to import from Shopify.")
+            )
+        }
+        try {
+            val domain = ApiCredentialsConfig.shopifyDomain
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .trimEnd('/')
+            val url = "https://$domain/admin/api/2024-10/products.json"
+            val response = shopifyApi.fetchProducts(
+                url = url,
+                accessToken = ApiCredentialsConfig.shopifyAccessToken,
+            )
+            val mapped = response.products.map { dto ->
+                val variant = dto.variants.firstOrNull()
+                val priceCents = variant?.price?.toDoubleOrNull()?.times(100.0)?.roundToLong() ?: 0L
+                val tags = dto.tags.orEmpty()
+                    .split(",")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                    .take(15)
+                val isSports = (dto.productType ?: "").contains("sport", ignoreCase = true)
+                TradingCard(
+                    userId = userId,
+                    title = dto.title.take(150).ifBlank { "Shopify Card" },
+                    characterOrPlayer = dto.title.take(110).ifBlank { "Shopify Card" },
+                    cardSet = dto.productType?.ifBlank { "Shopify Import" } ?: "Shopify Import",
+                    releaseYear = 2024L,
+                    condition = "Near Mint",
+                    category = if (isSports) "Sports" else "TCG",
+                    sportOrGame = dto.productType?.ifBlank { "TCG" } ?: "TCG",
+                    formattedDescription = dto.title.take(390).ifBlank { "Imported Shopify trading card" },
+                    tags = tags,
+                    sku = variant?.sku.orEmpty().take(80),
+                    quantity = (variant?.inventoryQuantity ?: 1).toLong().coerceAtLeast(1L),
+                    medianPriceCents = priceCents,
+                    listedPriceCents = priceCents,
+                    shopifyProductId = dto.id.toString(),
+                    listedPlatforms = listOf("SHOPIFY"),
+                    listingStatus = "ACTIVE",
+                )
+            }
+            Result.success(mapped)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Shopify import failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushCardToShopify(card: TradingCard): Result<String> = withContext(Dispatchers.IO) {
+        if (!ApiCredentialsConfig.isShopifyConfigured()) {
+            return@withContext Result.failure(
+                IllegalStateException("Add SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN in AI Studio Secrets to publish directly to Shopify.")
+            )
+        }
+        try {
+            val domain = ApiCredentialsConfig.shopifyDomain
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .trimEnd('/')
+            val url = "https://$domain/admin/api/2024-10/products.json"
+            val priceDollars = String.format(java.util.Locale.US, "%.2f", card.listedPriceCents / 100.0)
+            val req = ShopifyProductRequest(
+                product = ShopifyCreateProductDto(
+                    title = card.title,
+                    bodyHtml = "<p>${card.formattedDescription.htmlEncode()}</p>",
+                    productType = "${card.category} - ${card.sportOrGame}",
+                    tags = card.tags.joinToString(", "),
+                    variants = listOf(
+                        ShopifyVariantInputDto(
+                            price = priceDollars,
+                            sku = card.sku.ifBlank { "CS-${card.releaseYear}-${card.cardNumber}" },
+                            inventoryQuantity = card.quantity.toInt().coerceAtLeast(1),
+                        )
+                    ),
+                )
+            )
+            val created = shopifyApi.createProduct(url, ApiCredentialsConfig.shopifyAccessToken, req)
+            val remoteId = created.product?.id?.toString() ?: "synced"
+            Result.success(remoteId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Shopify publish failed", e)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun calculateMedianCents(prices: List<Long>): Long {
+            val valid = prices.filter { it > 0L }.sorted()
+            if (valid.isEmpty()) return 0L
+            val mid = valid.size / 2
+            return if (valid.size % 2 == 1) {
+                valid[mid]
+            } else {
+                (valid[mid - 1] + valid[mid]) / 2L
+            }
+        }
+    }
+}

@@ -1,0 +1,348 @@
+package com.example
+
+import com.example.model.CardCategory
+import com.example.model.CardCondition
+import com.example.model.MarketplacePlatform
+import com.example.model.TradingCard
+import com.example.network.EbayApiService
+import com.example.network.EbayCreateOfferRequest
+import com.example.network.EbayCreateOfferResponse
+import com.example.network.EbayInventoryItemRequest
+import com.example.network.EbayPublishOfferResponse
+import com.example.network.EbaySearchResponse
+import com.example.network.FacebookCatalogProductRequest
+import com.example.network.FacebookCatalogProductResponse
+import com.example.network.FacebookMarketplaceApiService
+import com.example.network.MarketPriceService
+import com.example.network.MarketplaceCrossListService
+import com.example.network.MercariApiService
+import com.example.network.MercariCreateListingRequest
+import com.example.network.MercariCreateListingResponse
+import com.example.network.TcgCatalogSearchResponse
+import com.example.network.TcgPlayerApiService
+import com.example.network.TcgPricingResponse
+import com.example.network.TcgSkuDto
+import com.example.network.TcgSkuInventoryResponse
+import com.example.network.TcgSkuInventoryResultDto
+import com.example.network.TcgSkuInventoryUpdateRequest
+import com.example.network.TcgSkusResponse
+import com.example.network.TcgStoreDto
+import com.example.network.TcgStoreInfoResponse
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MarketplaceCrossListServiceTest {
+
+    private class FakeCredentialsProvider(
+        override val isShopifyConfigured: Boolean = false,
+        override val isEbayConfigured: Boolean = true,
+        override val isTcgPlayerConfigured: Boolean = true,
+        override val isMercariConfigured: Boolean = true,
+        override val isFacebookConfigured: Boolean = true,
+        override val ebayToken: String = "ebay-token-123",
+        override val ebayLocationKey: String = "loc-us-1",
+        override val ebayFulfillmentPolicyId: String = "ful-1",
+        override val ebayPaymentPolicyId: String = "pay-1",
+        override val ebayReturnPolicyId: String = "ret-1",
+        override val tcgPlayerToken: String = "tcg-token-123",
+        override val tcgPlayerStoreKey: String = "store-abc",
+        override val mercariToken: String = "mercari-token-123",
+        override val facebookToken: String = "fb-token-123",
+        override val facebookCatalogId: String = "cat-999",
+    ) : MarketplaceCrossListService.CredentialsProvider
+
+    private class FakeEbayApi : EbayApiService {
+        var lastPutSku: String? = null
+        var lastInventoryReq: EbayInventoryItemRequest? = null
+        var lastOfferReq: EbayCreateOfferRequest? = null
+        var lastPublishedOfferId: String? = null
+
+        override suspend fun searchRecentListings(
+            bearerAuth: String,
+            query: String,
+            limit: Int,
+            sort: String,
+            filter: String,
+        ) = EbaySearchResponse()
+
+        override suspend fun createOrReplaceInventoryItem(
+            bearerAuth: String,
+            contentLanguage: String,
+            sku: String,
+            body: EbayInventoryItemRequest,
+        ): retrofit2.Response<Unit> {
+            lastPutSku = sku
+            lastInventoryReq = body
+            return retrofit2.Response.success(Unit)
+        }
+
+        override suspend fun createOffer(
+            bearerAuth: String,
+            contentLanguage: String,
+            body: EbayCreateOfferRequest,
+        ): EbayCreateOfferResponse {
+            lastOfferReq = body
+            return EbayCreateOfferResponse(offerId = "offer-777")
+        }
+
+        override suspend fun publishOffer(
+            bearerAuth: String,
+            offerId: String,
+        ): EbayPublishOfferResponse {
+            lastPublishedOfferId = offerId
+            return EbayPublishOfferResponse(listingId = "ebay-item-888")
+        }
+    }
+
+    private class FakeTcgPlayerApi(
+        private val resolvedStoreKey: String = "store-from-self",
+    ) : TcgPlayerApiService {
+        var lastUpdatedStoreKey: String? = null
+        var lastUpdatedSkuId: Long? = null
+        var lastInventoryBody: TcgSkuInventoryUpdateRequest? = null
+
+        override suspend fun searchProducts(
+            bearerAuth: String,
+            queryBody: Map<String, Any>,
+        ) = TcgCatalogSearchResponse(results = listOf(4242L))
+
+        override suspend fun getProductPricing(
+            bearerAuth: String,
+            productIds: String,
+        ) = TcgPricingResponse()
+
+        override suspend fun getProductSkus(
+            bearerAuth: String,
+            productId: Long,
+        ) = TcgSkusResponse(
+            results = listOf(
+                TcgSkuDto(skuId = 1001L, productId = 4242L, conditionId = 2),
+                TcgSkuDto(skuId = 1002L, productId = 4242L, conditionId = 1),
+            )
+        )
+
+        override suspend fun getOwnStore(bearerAuth: String) =
+            TcgStoreInfoResponse(results = listOf(TcgStoreDto(storeKey = resolvedStoreKey, name = "Demo Store")))
+
+        override suspend fun updateStoreSkuInventory(
+            bearerAuth: String,
+            storeKey: String,
+            skuId: Long,
+            body: TcgSkuInventoryUpdateRequest,
+        ): TcgSkuInventoryResponse {
+            lastUpdatedStoreKey = storeKey
+            lastUpdatedSkuId = skuId
+            lastInventoryBody = body
+            return TcgSkuInventoryResponse(
+                success = true,
+                results = listOf(TcgSkuInventoryResultDto(skuId = skuId, quantity = body.quantity, price = body.price)),
+            )
+        }
+    }
+
+    private class FakeMercariApi : MercariApiService {
+        var lastRequest: MercariCreateListingRequest? = null
+
+        override suspend fun createListing(
+            bearerAuth: String,
+            body: MercariCreateListingRequest,
+        ): MercariCreateListingResponse {
+            lastRequest = body
+            return MercariCreateListingResponse(
+                id = "m-555",
+                url = "https://www.mercari.com/us/item/m-555/",
+                status = "on_sale",
+            )
+        }
+    }
+
+    private class FakeFacebookApi : FacebookMarketplaceApiService {
+        var lastCatalogId: String? = null
+        var lastRequest: FacebookCatalogProductRequest? = null
+
+        override suspend fun createCatalogProduct(
+            catalogId: String,
+            bearerAuth: String,
+            body: FacebookCatalogProductRequest,
+        ): FacebookCatalogProductResponse {
+            lastCatalogId = catalogId
+            lastRequest = body
+            return FacebookCatalogProductResponse(id = "fb-prod-321")
+        }
+    }
+
+    private fun sampleTcgCard() = TradingCard(
+        id = "card-pikachu-1999",
+        title = "Pikachu 1999 Jungle Mint",
+        characterOrPlayer = "Pikachu",
+        cardSet = "Jungle",
+        releaseYear = 1999,
+        cardNumber = "60/64",
+        category = CardCategory.TCG.label,
+        sportOrGame = "Pokemon",
+        condition = CardCondition.MINT.label,
+        formattedDescription = "Pikachu 1999 Jungle edition in Mint condition",
+        sku = "PKM-JNG-60",
+        quantity = 2L,
+        listedPriceCents = 4950L,
+        medianPriceCents = 4950L,
+        tags = listOf("pokemon", "jungle", "vintage"),
+    )
+
+    private fun sampleSportsCard() = TradingCard(
+        id = "card-jordan-1986",
+        title = "Michael Jordan 1986 Fleer",
+        characterOrPlayer = "Michael Jordan",
+        cardSet = "Fleer",
+        releaseYear = 1986,
+        cardNumber = "57",
+        category = CardCategory.SPORTS.label,
+        sportOrGame = "Basketball",
+        condition = CardCondition.NEAR_MINT.label,
+        formattedDescription = "Michael Jordan 1986 Fleer edition in Near Mint condition",
+        sku = "NBA-FLR-57",
+        quantity = 1L,
+        listedPriceCents = 250000L,
+        medianPriceCents = 250000L,
+        tags = listOf("nba", "rookie"),
+    )
+
+    @Test
+    fun `one click cross list publishes TCG card across eBay TCGPlayer Mercari and Facebook`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val tcgApi = FakeTcgPlayerApi()
+        val mercariApi = FakeMercariApi()
+        val facebookApi = FakeFacebookApi()
+
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, tcgApi),
+            ebayApi = ebayApi,
+            tcgPlayerApi = tcgApi,
+            mercariApi = mercariApi,
+            facebookApi = facebookApi,
+            credentials = FakeCredentialsProvider(),
+        )
+
+        val card = sampleTcgCard()
+        val targets = listOf(
+            MarketplacePlatform.EBAY,
+            MarketplacePlatform.TCGPLAYER,
+            MarketplacePlatform.MERCARI,
+            MarketplacePlatform.FACEBOOK_MARKETPLACE,
+        )
+
+        val outcomes = service.crossListToAllDirectPlatforms(card, targets)
+        assertEquals(4, outcomes.size)
+        assertTrue(outcomes.all { it.success && it.status == "SYNCED" })
+
+        val byPlatform = outcomes.associateBy { it.platform }
+
+        // eBay assertions
+        assertEquals("PKM-JNG-60", ebayApi.lastPutSku)
+        assertEquals("LIKE_NEW", ebayApi.lastInventoryReq?.condition)
+        assertEquals("49.50", ebayApi.lastOfferReq?.pricingSummary?.price?.value)
+        assertEquals("offer-777", ebayApi.lastPublishedOfferId)
+        assertEquals("ebay-item-888", byPlatform[MarketplacePlatform.EBAY]?.externalListingId)
+
+        // TCGPlayer assertions (conditionId=1 matched for Mint -> skuId 1002)
+        assertEquals("store-abc", tcgApi.lastUpdatedStoreKey)
+        assertEquals(1002L, tcgApi.lastUpdatedSkuId)
+        assertEquals(49.50, tcgApi.lastInventoryBody?.price ?: 0.0, 0.001)
+        assertEquals("1002", byPlatform[MarketplacePlatform.TCGPLAYER]?.externalListingId)
+
+        // Mercari assertions ($49.50 rounds to $50 whole dollars, condition_id=1 for Mint)
+        assertEquals(50, mercariApi.lastRequest?.price)
+        assertEquals(1, mercariApi.lastRequest?.conditionId)
+        assertEquals("m-555", byPlatform[MarketplacePlatform.MERCARI]?.externalListingId)
+
+        // Facebook Marketplace assertions
+        assertEquals("cat-999", facebookApi.lastCatalogId)
+        assertEquals(4950, facebookApi.lastRequest?.price)
+        assertEquals("new", facebookApi.lastRequest?.condition)
+        assertEquals("fb-prod-321", byPlatform[MarketplacePlatform.FACEBOOK_MARKETPLACE]?.externalListingId)
+    }
+
+    @Test
+    fun `tcgplayer resolves store key from self endpoint when secret omitted`() = runTest {
+        val tcgApi = FakeTcgPlayerApi(resolvedStoreKey = "auto-store-key")
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(),
+            ebayApi = FakeEbayApi(),
+            tcgPlayerApi = tcgApi,
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(tcgPlayerStoreKey = ""),
+        )
+
+        val outcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.TCGPLAYER)
+        assertTrue(outcome.success)
+        assertEquals("SYNCED", outcome.status)
+        assertEquals("auto-store-key", tcgApi.lastUpdatedStoreKey)
+    }
+
+    @Test
+    fun `sports card excludes tcgplayer from eligible direct APIs and rejects direct tcgplayer push`() = runTest {
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(),
+            ebayApi = FakeEbayApi(),
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(),
+        )
+
+        val sportsCard = sampleSportsCard()
+        val eligible = service.eligibleDirectApiPlatforms(sportsCard)
+        assertFalse(eligible.contains(MarketplacePlatform.TCGPLAYER))
+        assertTrue(eligible.contains(MarketplacePlatform.EBAY))
+        assertTrue(eligible.contains(MarketplacePlatform.MERCARI))
+        assertTrue(eligible.contains(MarketplacePlatform.FACEBOOK_MARKETPLACE))
+
+        val tcgAttempt = service.crossListSingle(sportsCard, MarketplacePlatform.TCGPLAYER)
+        assertFalse(tcgAttempt.success)
+        assertEquals("ERROR", tcgAttempt.status)
+    }
+
+    @Test
+    fun `missing API credentials return ERROR status without invoking network`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val tcgApi = FakeTcgPlayerApi()
+        val mercariApi = FakeMercariApi()
+        val facebookApi = FakeFacebookApi()
+
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, tcgApi),
+            ebayApi = ebayApi,
+            tcgPlayerApi = tcgApi,
+            mercariApi = mercariApi,
+            facebookApi = facebookApi,
+            credentials = FakeCredentialsProvider(
+                isShopifyConfigured = false,
+                isEbayConfigured = false,
+                isTcgPlayerConfigured = false,
+                isMercariConfigured = false,
+                isFacebookConfigured = false,
+            ),
+        )
+
+        val outcomes = service.crossListToAllDirectPlatforms(
+            sampleTcgCard(),
+            listOf(
+                MarketplacePlatform.EBAY,
+                MarketplacePlatform.TCGPLAYER,
+                MarketplacePlatform.MERCARI,
+                MarketplacePlatform.FACEBOOK_MARKETPLACE,
+            ),
+        )
+
+        assertEquals(4, outcomes.size)
+        assertTrue(outcomes.all { !it.success && it.status == "ERROR" && it.message.contains("Secrets") })
+        assertEquals(null, ebayApi.lastPutSku)
+        assertEquals(null, tcgApi.lastUpdatedSkuId)
+        assertEquals(null, mercariApi.lastRequest)
+        assertEquals(null, facebookApi.lastRequest)
+    }
+}

@@ -1,0 +1,387 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated seller profile and daily price-sync preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the seller."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Seller display name."
+        },
+        "shopifyDomain": {
+          "type": "string",
+          "description": "Optional connected Shopify store domain."
+        },
+        "dailySyncEnabled": {
+          "type": "boolean",
+          "description": "Whether daily automated price trend updates are enabled."
+        },
+        "defaultMarginPercent": {
+          "type": "integer",
+          "description": "Default markup percentage over median market value."
+        },
+        "lastGlobalSyncAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last global market price refresh (server timestamp)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "dailySyncEnabled", "createdAt", "updatedAt"]
+    },
+    "TradingCard": {
+      "title": "TradingCard",
+      "description": "A trading card or sports card inventory entry with AI-formatted metadata, white-frame thumbnail, tags, median market value, and platform listing status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the card owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Card display title."
+        },
+        "characterOrPlayer": {
+          "type": "string",
+          "description": "Name of player or character."
+        },
+        "cardSet": {
+          "type": "string",
+          "description": "Set or edition name."
+        },
+        "releaseYear": {
+          "type": "integer",
+          "description": "Four-digit release year."
+        },
+        "cardNumber": {
+          "type": "string",
+          "description": "Collector number within the set."
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Mint", "Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged"],
+          "description": "Card condition."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["TCG", "Sports"],
+          "description": "Whether the card is a TCG card (eBay + TCGPlayer comps) or Sports card (eBay-only comps)."
+        },
+        "sportOrGame": {
+          "type": "string",
+          "description": "Specific game or sport (e.g. Pokemon, Magic, Baseball)."
+        },
+        "formattedDescription": {
+          "type": "string",
+          "description": "AI-generated standardized description: Name, set and year, condition."
+        },
+        "tags": {
+          "type": "string",
+          "description": "Array of up to 15 inventory filter tags."
+        },
+        "sku": {
+          "type": "string",
+          "description": "Inventory SKU code."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Stock quantity."
+        },
+        "costBasisCents": {
+          "type": "integer",
+          "description": "Acquisition cost in US cents."
+        },
+        "medianPriceCents": {
+          "type": "integer",
+          "description": "Calculated median sale price in US cents from recent sold comps."
+        },
+        "ebayMedianCents": {
+          "type": "integer",
+          "description": "Median of last 5 (or 10 for Sports) eBay sold listings in cents."
+        },
+        "tcgPlayerMedianCents": {
+          "type": "integer",
+          "description": "Median of last 5 TCGPlayer sold listings in cents (0 for Sports)."
+        },
+        "previousMedianCents": {
+          "type": "integer",
+          "description": "Previous recorded median price in cents for daily trend delta."
+        },
+        "listedPriceCents": {
+          "type": "integer",
+          "description": "Active listing asking price in cents."
+        },
+        "imageLocalPath": {
+          "type": "string",
+          "description": "Local file path to standardized centered white-background image."
+        },
+        "thumbnailBase64": {
+          "type": "string",
+          "description": "Compact Base64 preview thumbnail for cross-device sync."
+        },
+        "shopifyProductId": {
+          "type": "string",
+          "description": "Linked Shopify product ID if synced."
+        },
+        "listedPlatforms": {
+          "type": "string",
+          "description": "Array of platform codes where this card is cross-listed."
+        },
+        "recentHistoryCents": {
+          "type": "string",
+          "description": "Recent daily median price points in cents (max 30)."
+        },
+        "recentHistoryDates": {
+          "type": "string",
+          "description": "ISO date strings corresponding to recentHistoryCents (max 30)."
+        },
+        "listingStatus": {
+          "type": "string",
+          "enum": ["DRAFT", "ACTIVE", "SOLD"],
+          "description": "Inventory status."
+        },
+        "listingUrl": {
+          "type": "string",
+          "description": "Optional primary external listing or storefront URL for this card."
+        },
+        "cellFormulas": {
+          "type": "object",
+          "description": "Optional map of spreadsheet column key to raw Excel/Google Sheets formula string (max 30 entries)."
+        },
+        "customCells": {
+          "type": "object",
+          "description": "Optional map of user-defined custom column ID to raw value or formula string (max 30 entries)."
+        },
+        "lastPriceSyncAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last market price calculation (server timestamp)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "characterOrPlayer",
+        "cardSet",
+        "releaseYear",
+        "condition",
+        "category",
+        "sportOrGame",
+        "formattedDescription",
+        "tags",
+        "quantity",
+        "medianPriceCents",
+        "listedPriceCents",
+        "listedPlatforms",
+        "listingStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PriceSnapshot": {
+      "title": "PriceSnapshot",
+      "description": "Daily historical price valuation snapshot capturing the last 5 eBay + 5 TCGPlayer (or 10 eBay for Sports) sold comps.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "cardId": {
+          "type": "string",
+          "description": "Parent TradingCard document ID."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "YYYY-MM-DD calendar key for daily deduplication."
+        },
+        "medianPriceCents": {
+          "type": "integer",
+          "description": "Calculated combined median in cents."
+        },
+        "ebayMedianCents": {
+          "type": "integer",
+          "description": "eBay subset median in cents."
+        },
+        "tcgPlayerMedianCents": {
+          "type": "integer",
+          "description": "TCGPlayer subset median in cents."
+        },
+        "ebaySalesCents": {
+          "type": "string",
+          "description": "Array of recent eBay sold transaction prices in cents (max 10)."
+        },
+        "tcgPlayerSalesCents": {
+          "type": "string",
+          "description": "Array of recent TCGPlayer sold transaction prices in cents (max 10)."
+        },
+        "sourceLabel": {
+          "type": "string",
+          "description": "Data source indicator (e.g. LIVE_API, MANUAL_COMPS)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "cardId",
+        "dateKey",
+        "medianPriceCents",
+        "ebayMedianCents",
+        "tcgPlayerMedianCents",
+        "ebaySalesCents",
+        "tcgPlayerSalesCents",
+        "sourceLabel",
+        "createdAt"
+      ]
+    },
+    "CrossListingRecord": {
+      "title": "CrossListingRecord",
+      "description": "Tracks cross-listing publication and export status across marketplaces.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "cardId": {
+          "type": "string",
+          "description": "Target TradingCard ID."
+        },
+        "cardTitle": {
+          "type": "string",
+          "description": "Snapshot title of the listed card."
+        },
+        "platform": {
+          "type": "string",
+          "description": "Marketplace platform identifier."
+        },
+        "externalListingId": {
+          "type": "string",
+          "description": "Remote platform listing ID if returned by API."
+        },
+        "externalUrl": {
+          "type": "string",
+          "description": "Remote listing URL if applicable."
+        },
+        "listedPriceCents": {
+          "type": "integer",
+          "description": "Price published on this marketplace in cents."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["LISTED", "EXPORTED", "SYNCED", "ERROR"],
+          "description": "Cross-listing status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "cardId",
+        "cardTitle",
+        "platform",
+        "listedPriceCents",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SheetWorkspaceConfig": {
+      "title": "SheetWorkspaceConfig",
+      "description": "User-defined spreadsheet custom columns and named Excel/Google Sheets formula variables.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "customColumns": { "type": "string", "description": "Encoded custom column definitions (id|label|width|format), max 20." },
+        "namedVariables": { "type": "object", "description": "Map of variable name to numeric or formula string, max 40." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "customColumns", "namedVariables", "createdAt", "updatedAt"]
+    },
+    "LinkedInventoryUrl": {
+      "title": "LinkedInventoryUrl",
+      "description": "External storefront, marketplace, or published Google Sheets CSV URL tracked against CardSync inventory.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "label": { "type": "string", "description": "Friendly name for the linked URL." },
+        "url": { "type": "string", "description": "Public HTTP/HTTPS URL to track or sync." },
+        "platformHint": { "type": "string", "description": "Detected or user-selected platform label." },
+        "notes": { "type": "string", "description": "Optional tracking notes." },
+        "linkedCardId": { "type": "string", "description": "Optional TradingCard document ID." },
+        "trackedQuantity": { "type": "integer", "description": "Tracked inventory count for this URL." },
+        "trackedPriceCents": { "type": "integer", "description": "Tracked unit price in US cents." },
+        "lastStatus": { "type": "string", "enum": ["UNCHECKED", "SYNCED", "ERROR"] },
+        "lastSummary": { "type": "string", "description": "Summary of the most recent sync check." },
+        "lastCheckedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "url", "platformHint", "trackedQuantity", "trackedPriceCents", "lastStatus", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Seller profile and sync preferences."
+    },
+    "/users/{userId}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/TradingCard" },
+      "description": "Seller trading card and sports card inventory spreadsheet entries."
+    },
+    "/users/{userId}/cards/{cardId}/priceHistory/{snapshotId}": {
+      "schema": { "$ref": "#/entities/PriceSnapshot" },
+      "description": "Daily historical median price snapshots and raw sold comp arrays."
+    },
+    "/users/{userId}/crossListings/{listingId}": {
+      "schema": { "$ref": "#/entities/CrossListingRecord" },
+      "description": "Cross-listing records per card and marketplace."
+    },
+    "/users/{userId}/sheetConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SheetWorkspaceConfig" },
+      "description": "Custom spreadsheet columns and named formula variables."
+    },
+    "/users/{userId}/linkedUrls/{linkId}": {
+      "schema": { "$ref": "#/entities/LinkedInventoryUrl" },
+      "description": "Linked external storefront and Google Sheets CSV inventory URLs."
+    }
+  }
+}

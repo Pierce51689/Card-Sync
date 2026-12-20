@@ -1,0 +1,226 @@
+package com.example.ui.batch
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import com.example.ai.CardAiAnalyzer
+import com.example.data.CardRepository
+import com.example.model.AiCardAnalysis
+import com.example.model.CardCategory
+import com.example.model.MarketValuationResult
+import com.example.model.MarketplacePlatform
+import com.example.model.TradingCard
+import com.example.network.ApiCredentialsConfig
+import com.example.network.CrossListOutcome
+import com.example.network.MarketPriceService
+import com.example.network.MarketplaceCrossListService
+import com.example.vision.CardImageGeometry
+import com.example.vision.CardImageProcessor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+private const val TAG = "BatchPipelineDeps"
+
+data class StagedStudioImage(
+    val localPath: String,
+    val thumbnailBase64: String,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0,
+)
+
+interface BatchImagePipeline {
+    /**
+     * Crops, centers, and places the card photo onto pure white, saving both full PNG
+     * and compact thumbnail without leaking the large studio bitmap across items.
+     */
+    suspend fun processToStudioWhite(
+        sourceUriString: String,
+        paddingFraction: Float = 0.08f,
+    ): Result<StagedStudioImage>
+}
+
+interface BatchAiPipeline {
+    suspend fun identifyStudioCard(
+        localStudioPath: String,
+        thumbnailBase64: String,
+    ): Result<AiCardAnalysis>
+}
+
+interface BatchPricePipeline {
+    fun hasLivePricingCredentials(): Boolean
+    suspend fun fetchLiveValuation(
+        query: String,
+        category: CardCategory,
+    ): Result<MarketValuationResult>
+}
+
+interface BatchInventoryGateway {
+    suspend fun addCard(
+        card: TradingCard,
+        initialValuation: MarketValuationResult?,
+    ): Result<String>
+
+    suspend fun crossListDirect(
+        card: TradingCard,
+        platforms: List<MarketplacePlatform>,
+    ): List<CrossListOutcome>
+
+    suspend fun recordCrossListing(
+        card: TradingCard,
+        platformCode: String,
+        status: String,
+        externalListingId: String = "",
+        externalUrl: String = "",
+    ): Result<Unit>
+}
+
+class AndroidBatchImagePipeline(
+    private val imageProcessor: CardImageProcessor,
+) : BatchImagePipeline {
+    override suspend fun processToStudioWhite(
+        sourceUriString: String,
+        paddingFraction: Float,
+    ): Result<StagedStudioImage> {
+        val uri = sourceUriString.toUri()
+        return imageProcessor.processCardUri(
+            uri = uri,
+            paddingFraction = paddingFraction,
+            maxOutputLongEdge = CardImageGeometry.DEFAULT_BATCH_MAX_LONG_EDGE,
+        ).map { processed ->
+            // Release the full-res ARGB_8888 bitmap right away; UI & AI read from disk/thumbnail
+            // so 20+ queued photos never exhaust heap memory.
+            val outW = processed.outputWidth
+            val outH = processed.outputHeight
+            processed.studioBitmap.recycle()
+            StagedStudioImage(
+                localPath = processed.localPath,
+                thumbnailBase64 = processed.thumbnailBase64,
+                outputWidth = outW,
+                outputHeight = outH,
+            )
+        }
+    }
+}
+
+class FirebaseBatchAiPipeline(
+    private val imageProcessor: CardImageProcessor,
+    private val aiAnalyzer: CardAiAnalyzer,
+) : BatchAiPipeline {
+    override suspend fun identifyStudioCard(
+        localStudioPath: String,
+        thumbnailBase64: String,
+    ): Result<AiCardAnalysis> {
+        val bitmap = withContext(Dispatchers.IO) {
+            imageProcessor.loadBitmapFromPathOrBase64(localStudioPath, thumbnailBase64, maxDim = 1600)
+        } ?: return Result.failure(IllegalStateException("Unable to load framed studio card image for AI analysis."))
+
+        return try {
+            aiAnalyzer.analyzeCardImage(bitmap)
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+    }
+}
+
+class DefaultBatchPricePipeline(
+    private val priceService: MarketPriceService,
+) : BatchPricePipeline {
+    override fun hasLivePricingCredentials(): Boolean =
+        ApiCredentialsConfig.isEbayConfigured() || ApiCredentialsConfig.isTcgPlayerConfigured()
+
+    override suspend fun fetchLiveValuation(
+        query: String,
+        category: CardCategory,
+    ): Result<MarketValuationResult> = priceService.fetchLiveValuation(query, category)
+}
+
+class FirestoreBatchInventoryGateway(
+    private val repository: CardRepository,
+    private val crossListService: MarketplaceCrossListService,
+) : BatchInventoryGateway {
+    override suspend fun addCard(
+        card: TradingCard,
+        initialValuation: MarketValuationResult?,
+    ): Result<String> = repository.addCard(card, initialValuation)
+
+    override suspend fun crossListDirect(
+        card: TradingCard,
+        platforms: List<MarketplacePlatform>,
+    ): List<CrossListOutcome> = crossListService.crossListToAllDirectPlatforms(card, platforms)
+
+    override suspend fun recordCrossListing(
+        card: TradingCard,
+        platformCode: String,
+        status: String,
+        externalListingId: String,
+        externalUrl: String,
+    ): Result<Unit> = repository.recordCrossListing(
+        card = card,
+        platformCode = platformCode,
+        status = status,
+        externalListingId = externalListingId,
+        externalUrl = externalUrl,
+    )
+}
+
+object BatchPhotoStager {
+    /**
+     * Copies temporary Photo Picker URIs into app-private cache so background workers
+     * and user-triggered retries never lose read permission mid-batch or across rotation.
+     */
+    suspend fun stagePickedUris(context: Context, uris: List<Uri>): List<String> =
+        withContext(Dispatchers.IO) {
+            val intakeDir = File(context.cacheDir, "batch_intake").apply { if (!exists()) mkdirs() }
+            uris.mapNotNull { uri ->
+                try {
+                    val dest = File(intakeDir, "intake_${UUID.randomUUID()}.img")
+                    val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                        true
+                    } ?: false
+                    if (copied && dest.length() > 0L) {
+                        Uri.fromFile(dest).toString()
+                    } else {
+                        dest.delete()
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to stage picked photo URI", e)
+                    null
+                }
+            }
+        }
+
+    fun createCameraCaptureFile(context: Context): Pair<File, Uri> {
+        val camDir = File(context.cacheDir, "camera").apply { if (!exists()) mkdirs() }
+        val tempFile = File(camDir, "batch_capture_${UUID.randomUUID()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            tempFile,
+        )
+        return tempFile to uri
+    }
+
+    fun cleanupStagedSourceIfCached(context: Context, sourceUriString: String) {
+        runCatching {
+            val uri = sourceUriString.toUri()
+            if (uri.scheme == "file") {
+                val file = uri.path?.let(::File) ?: return
+                val cacheRoot = context.cacheDir.canonicalPath
+                if (file.canonicalPath.startsWith(cacheRoot) && file.exists()) {
+                    file.delete()
+                }
+            }
+        }
+    }
+}

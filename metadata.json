@@ -1,0 +1,6 @@
+{
+  "name": "CardSync",
+  "description": "Trading card inventory, AI card recognition, Shopify & marketplace cross-lister, and daily price trend tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

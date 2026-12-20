@@ -1,0 +1,336 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list &&
+             listVal.size() <= maxLen &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidIntList(listVal, maxLen) {
+      return listVal is list &&
+             listVal.size() <= maxLen &&
+             (listVal.size() == 0 || listVal[0] is int);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('shopifyDomain' in data) || (data.shopifyDomain is string && data.shopifyDomain.size() <= 200)) &&
+             data.dailySyncEnabled is bool &&
+             (!('defaultMarginPercent' in data) || (data.defaultMarginPercent is int && data.defaultMarginPercent >= -50 && data.defaultMarginPercent <= 500)) &&
+             (!('lastGlobalSyncAt' in data) || (data.lastGlobalSyncAt is timestamp && data.lastGlobalSyncAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTradingCard(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.characterOrPlayer is string && data.characterOrPlayer.size() >= 1 && data.characterOrPlayer.size() <= 120 &&
+             data.cardSet is string && data.cardSet.size() >= 1 && data.cardSet.size() <= 120 &&
+             data.releaseYear is int && data.releaseYear >= 1850 && data.releaseYear <= 2100 &&
+             (!('cardNumber' in data) || (data.cardNumber is string && data.cardNumber.size() <= 40)) &&
+             data.condition in ['Mint', 'Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged'] &&
+             data.category in ['TCG', 'Sports'] &&
+             data.sportOrGame is string && data.sportOrGame.size() >= 1 && data.sportOrGame.size() <= 60 &&
+             data.formattedDescription is string && data.formattedDescription.size() >= 1 && data.formattedDescription.size() <= 1200 &&
+             isValidStringList(data.tags, 15) &&
+             (!('sku' in data) || (data.sku is string && data.sku.size() <= 80)) &&
+             data.quantity is int && data.quantity >= 0 && data.quantity <= 100000 &&
+             (!('costBasisCents' in data) || (data.costBasisCents is int && data.costBasisCents >= 0 && data.costBasisCents <= 1000000000)) &&
+             data.medianPriceCents is int && data.medianPriceCents >= 0 && data.medianPriceCents <= 1000000000 &&
+             (!('ebayMedianCents' in data) || (data.ebayMedianCents is int && data.ebayMedianCents >= 0 && data.ebayMedianCents <= 1000000000)) &&
+             (!('tcgPlayerMedianCents' in data) || (data.tcgPlayerMedianCents is int && data.tcgPlayerMedianCents >= 0 && data.tcgPlayerMedianCents <= 1000000000)) &&
+             (!('previousMedianCents' in data) || (data.previousMedianCents is int && data.previousMedianCents >= 0 && data.previousMedianCents <= 1000000000)) &&
+             data.listedPriceCents is int && data.listedPriceCents >= 0 && data.listedPriceCents <= 1000000000 &&
+             (!('imageLocalPath' in data) || (data.imageLocalPath is string && data.imageLocalPath.size() <= 500)) &&
+             (!('thumbnailBase64' in data) || (data.thumbnailBase64 is string && data.thumbnailBase64.size() <= 60000)) &&
+             (!('shopifyProductId' in data) || (data.shopifyProductId is string && data.shopifyProductId.size() <= 120)) &&
+             isValidStringList(data.listedPlatforms, 20) &&
+             (!('recentHistoryCents' in data) || isValidIntList(data.recentHistoryCents, 30)) &&
+             (!('recentHistoryDates' in data) || isValidStringList(data.recentHistoryDates, 30)) &&
+             data.listingStatus in ['DRAFT', 'ACTIVE', 'SOLD'] &&
+             (!('listingUrl' in data) || (data.listingUrl is string && data.listingUrl.size() <= 600 && (data.listingUrl == '' || data.listingUrl.matches('^https?://.+')))) &&
+             (!('cellFormulas' in data) || (data.cellFormulas is map && data.cellFormulas.size() <= 30)) &&
+             (!('customCells' in data) || (data.customCells is map && data.customCells.size() <= 30)) &&
+             (!('lastPriceSyncAt' in data) || (data.lastPriceSyncAt is timestamp && data.lastPriceSyncAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPriceSnapshot(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.cardId is string && data.cardId.size() >= 1 && data.cardId.size() <= 128 &&
+             data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.medianPriceCents is int && data.medianPriceCents >= 0 && data.medianPriceCents <= 1000000000 &&
+             data.ebayMedianCents is int && data.ebayMedianCents >= 0 && data.ebayMedianCents <= 1000000000 &&
+             data.tcgPlayerMedianCents is int && data.tcgPlayerMedianCents >= 0 && data.tcgPlayerMedianCents <= 1000000000 &&
+             isValidIntList(data.ebaySalesCents, 10) &&
+             isValidIntList(data.tcgPlayerSalesCents, 10) &&
+             data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCrossListing(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.cardId is string && data.cardId.size() >= 1 && data.cardId.size() <= 128 &&
+             data.cardTitle is string && data.cardTitle.size() >= 1 && data.cardTitle.size() <= 160 &&
+             data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40 &&
+             (!('externalListingId' in data) || (data.externalListingId is string && data.externalListingId.size() <= 160)) &&
+             (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 500)) &&
+             data.listedPriceCents is int && data.listedPriceCents >= 0 && data.listedPriceCents <= 1000000000 &&
+             data.status in ['LISTED', 'EXPORTED', 'SYNCED', 'ERROR'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSheetConfig(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidStringList(data.customColumns, 20) &&
+             data.namedVariables is map && data.namedVariables.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLinkedUrl(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
+             data.url is string && data.url.size() >= 8 && data.url.size() <= 600 && data.url.matches('^https?://.+') &&
+             data.platformHint is string && data.platformHint.size() >= 1 && data.platformHint.size() <= 40 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('linkedCardId' in data) || (data.linkedCardId is string && data.linkedCardId.size() <= 128)) &&
+             data.trackedQuantity is int && data.trackedQuantity >= 0 && data.trackedQuantity <= 1000000 &&
+             data.trackedPriceCents is int && data.trackedPriceCents >= 0 && data.trackedPriceCents <= 1000000000 &&
+             data.lastStatus in ['UNCHECKED', 'SYNCED', 'ERROR'] &&
+             (!('lastSummary' in data) || (data.lastSummary is string && data.lastSummary.size() <= 240)) &&
+             (!('lastCheckedAt' in data) || (data.lastCheckedAt is timestamp && data.lastCheckedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'dailySyncEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'shopifyDomain', 'dailySyncEnabled', 'defaultMarginPercent', 'lastGlobalSyncAt', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shopifyDomain', 'dailySyncEnabled', 'defaultMarginPercent', 'lastGlobalSyncAt', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Trading & Sports Card Inventory
+      match /cards/{cardId} {
+        allow get: if isOwner(userId) && isValidId(cardId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(cardId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'characterOrPlayer', 'cardSet', 'releaseYear',
+                           'condition', 'category', 'sportOrGame', 'formattedDescription',
+                           'tags', 'quantity', 'medianPriceCents', 'listedPriceCents',
+                           'listedPlatforms', 'listingStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'characterOrPlayer', 'cardSet', 'releaseYear',
+                           'cardNumber', 'condition', 'category', 'sportOrGame', 'formattedDescription',
+                           'tags', 'sku', 'quantity', 'costBasisCents', 'medianPriceCents',
+                           'ebayMedianCents', 'tcgPlayerMedianCents', 'previousMedianCents',
+                           'listedPriceCents', 'imageLocalPath', 'thumbnailBase64',
+                           'shopifyProductId', 'listedPlatforms', 'recentHistoryCents',
+                           'recentHistoryDates', 'listingStatus', 'listingUrl',
+                           'cellFormulas', 'customCells', 'lastPriceSyncAt',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTradingCard(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(cardId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTradingCard(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'characterOrPlayer', 'cardSet', 'releaseYear',
+                           'cardNumber', 'condition', 'category', 'sportOrGame', 'formattedDescription',
+                           'tags', 'sku', 'quantity', 'costBasisCents', 'medianPriceCents',
+                           'ebayMedianCents', 'tcgPlayerMedianCents', 'previousMedianCents',
+                           'listedPriceCents', 'imageLocalPath', 'thumbnailBase64',
+                           'shopifyProductId', 'listedPlatforms', 'recentHistoryCents',
+                           'recentHistoryDates', 'listingStatus', 'listingUrl',
+                           'cellFormulas', 'customCells', 'lastPriceSyncAt', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(cardId);
+
+        // Daily Historical Price Snapshots
+        match /priceHistory/{snapshotId} {
+          allow get: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
+          allow list: if isOwner(userId) && isValidId(cardId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(cardId) &&
+                           isValidId(snapshotId) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().cardId == cardId &&
+                           incoming().keys().hasAll([
+                             'userId', 'cardId', 'dateKey', 'medianPriceCents',
+                             'ebayMedianCents', 'tcgPlayerMedianCents',
+                             'ebaySalesCents', 'tcgPlayerSalesCents', 'sourceLabel', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'cardId', 'dateKey', 'medianPriceCents',
+                             'ebayMedianCents', 'tcgPlayerMedianCents',
+                             'ebaySalesCents', 'tcgPlayerSalesCents', 'sourceLabel', 'createdAt'
+                           ]) &&
+                           isValidPriceSnapshot(incoming());
+
+          allow update: if isOwner(userId) &&
+                           isValidId(cardId) &&
+                           isValidId(snapshotId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().cardId == existing().cardId &&
+                           incoming().createdAt == existing().createdAt &&
+                           isValidPriceSnapshot(incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'medianPriceCents', 'ebayMedianCents', 'tcgPlayerMedianCents',
+                             'ebaySalesCents', 'tcgPlayerSalesCents', 'sourceLabel'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
+        }
+      }
+
+      // Cross-Listing Records
+      match /crossListings/{listingId} {
+        allow get: if isOwner(userId) && isValidId(listingId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(listingId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'cardId', 'cardTitle', 'platform',
+                           'listedPriceCents', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'cardId', 'cardTitle', 'platform',
+                           'externalListingId', 'externalUrl', 'listedPriceCents',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCrossListing(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(listingId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().cardId == existing().cardId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidCrossListing(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'cardTitle', 'externalListingId', 'externalUrl',
+                           'listedPriceCents', 'status', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(listingId);
+      }
+
+      // Spreadsheet Workspace Config (custom columns & named variables)
+      match /sheetConfig/{configId} {
+        allow get: if isOwner(userId) && isValidId(configId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(configId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'customColumns', 'namedVariables', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'customColumns', 'namedVariables', 'createdAt', 'updatedAt']) &&
+                         isValidSheetConfig(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(configId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidSheetConfig(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['customColumns', 'namedVariables', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(configId);
+      }
+
+      // Linked External Storefront & Google Sheets URLs
+      match /linkedUrls/{linkId} {
+        allow get: if isOwner(userId) && isValidId(linkId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(linkId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'url', 'platformHint',
+                           'trackedQuantity', 'trackedPriceCents', 'lastStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'url', 'platformHint', 'notes',
+                           'linkedCardId', 'trackedQuantity', 'trackedPriceCents',
+                           'lastStatus', 'lastSummary', 'lastCheckedAt',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidLinkedUrl(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(linkId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidLinkedUrl(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'url', 'platformHint', 'notes',
+                           'linkedCardId', 'trackedQuantity', 'trackedPriceCents',
+                           'lastStatus', 'lastSummary', 'lastCheckedAt', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(linkId);
+      }
+    }
+  }
+}
