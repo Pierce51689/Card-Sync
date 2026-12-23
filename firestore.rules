@@ -32,13 +32,27 @@ service cloud.firestore {
     function isValidStringList(listVal, maxLen) {
       return listVal is list &&
              listVal.size() <= maxLen &&
-             (listVal.size() == 0 || listVal[0] is string);
+             (listVal.size() < 1 || listVal[0] is string) &&
+             (listVal.size() < 2 || listVal[1] is string) &&
+             (listVal.size() < 3 || listVal[2] is string) &&
+             (listVal.size() < 4 || listVal[3] is string) &&
+             (listVal.size() < 5 || listVal[4] is string) &&
+             (listVal.size() < 6 || listVal[5] is string) &&
+             (listVal.size() < 7 || listVal[6] is string) &&
+             (listVal.size() < 8 || listVal[7] is string);
     }
 
     function isValidIntList(listVal, maxLen) {
       return listVal is list &&
              listVal.size() <= maxLen &&
-             (listVal.size() == 0 || listVal[0] is int);
+             (listVal.size() < 1 || listVal[0] is int) &&
+             (listVal.size() < 2 || listVal[1] is int) &&
+             (listVal.size() < 3 || listVal[2] is int) &&
+             (listVal.size() < 4 || listVal[3] is int) &&
+             (listVal.size() < 5 || listVal[4] is int) &&
+             (listVal.size() < 6 || listVal[5] is int) &&
+             (listVal.size() < 7 || listVal[6] is int) &&
+             (listVal.size() < 8 || listVal[7] is int);
     }
 
     // --- Validation Blueprints ---
@@ -141,7 +155,7 @@ service cloud.firestore {
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if isOwner(userId);
+      allow list: if isOwner(userId) && isValidId(userId);
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -162,7 +176,7 @@ service cloud.firestore {
       // Trading & Sports Card Inventory
       match /cards/{cardId} {
         allow get: if isOwner(userId) && isValidId(cardId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(cardId) &&
@@ -207,7 +221,7 @@ service cloud.firestore {
         // Daily Historical Price Snapshots
         match /priceHistory/{snapshotId} {
           allow get: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
-          allow list: if isOwner(userId) && isValidId(cardId);
+          allow list: if isOwner(userId) && isValidId(userId) && isValidId(cardId);
 
           allow create: if isOwner(userId) &&
                            isValidId(cardId) &&
@@ -245,7 +259,7 @@ service cloud.firestore {
       // Cross-Listing Records
       match /crossListings/{listingId} {
         allow get: if isOwner(userId) && isValidId(listingId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(listingId) &&
@@ -278,7 +292,7 @@ service cloud.firestore {
       // Spreadsheet Workspace Config (custom columns & named variables)
       match /sheetConfig/{configId} {
         allow get: if isOwner(userId) && isValidId(configId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(configId) &&
@@ -300,7 +314,7 @@ service cloud.firestore {
       // Linked External Storefront & Google Sheets URLs
       match /linkedUrls/{linkId} {
         allow get: if isOwner(userId) && isValidId(linkId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(linkId) &&

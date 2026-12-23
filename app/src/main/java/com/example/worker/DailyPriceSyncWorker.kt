@@ -10,12 +10,14 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.data.CardRepository
+import com.example.firebase.FirebaseBootstrap
 import com.example.model.CardCategory
 import com.example.model.ListingStatus
 import com.example.network.ApiCredentialsConfig
 import com.example.network.MarketPriceService
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "DailyPriceSyncWorker"
@@ -27,6 +29,11 @@ class DailyPriceSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!FirebaseBootstrap.ensureInitialized(applicationContext)) {
+            Log.w(TAG, "Skipping daily price sync: Firebase is not configured.")
+            return Result.success()
+        }
+
         val currentUser = Firebase.auth.currentUser
         if (currentUser == null) {
             Log.d(TAG, "Skipping daily price sync: user not signed in.")
@@ -40,24 +47,48 @@ class DailyPriceSyncWorker(
 
         val repository = CardRepository(applicationContext)
         val priceService = MarketPriceService()
-        val cards = repository.getActiveCardsOnce(currentUser.uid)
-            .filter { it.listingStatus != ListingStatus.SOLD.name }
+        val cards = try {
+            repository.getActiveCardsOnce(currentUser.uid)
+                .filter { it.listingStatus != ListingStatus.SOLD.name }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Daily price sync could not load inventory.", e)
+            return Result.retry()
+        }
 
         var syncedCount = 0
+        var failedCount = 0
         for (card in cards) {
-            val category = CardCategory.fromLabel(card.category)
-            val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
-            val valuationResult = priceService.fetchLiveValuation(query, category)
-            valuationResult.onSuccess { valuation ->
-                repository.updateCardPriceAndListings(
-                    card = card,
-                    newValuation = valuation,
+            try {
+                val category = CardCategory.fromLabel(card.category)
+                val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
+                val valuationResult = priceService.fetchLiveValuation(query, category, card.sportOrGame)
+                valuationResult.fold(
+                    onSuccess = { valuation ->
+                        val update = repository.updateCardPriceAndListings(
+                            card = card,
+                            newValuation = valuation,
+                        )
+                        if (update.isSuccess) {
+                            syncedCount++
+                        } else {
+                            failedCount++
+                        }
+                    },
+                    onFailure = {
+                        failedCount++
+                    },
                 )
-                syncedCount++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedCount++
+                Log.w(TAG, "Daily price sync failed for card ${card.id}", e)
             }
         }
-        Log.d(TAG, "Daily price sync finished: updated $syncedCount of ${cards.size} cards.")
-        return Result.success()
+        Log.d(TAG, "Daily price sync finished: updated $syncedCount of ${cards.size} cards ($failedCount failed).")
+        return if (syncedCount == 0 && failedCount > 0) Result.retry() else Result.success()
     }
 
     companion object {

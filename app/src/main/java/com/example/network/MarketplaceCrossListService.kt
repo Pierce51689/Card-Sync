@@ -145,6 +145,20 @@ class MarketplaceCrossListService(
                 message = "Set EBAY_OAUTH_TOKEN in AI Studio Secrets for 1-click eBay Inventory API cross-listing.",
             )
         }
+        val missingEbayListingConfig = buildList {
+            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayLocationKey)) add("EBAY_MERCHANT_LOCATION_KEY")
+            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayFulfillmentPolicyId)) add("EBAY_FULFILLMENT_POLICY_ID")
+            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayPaymentPolicyId)) add("EBAY_PAYMENT_POLICY_ID")
+            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayReturnPolicyId)) add("EBAY_RETURN_POLICY_ID")
+        }
+        if (missingEbayListingConfig.isNotEmpty()) {
+            return CrossListOutcome(
+                platform = MarketplacePlatform.EBAY,
+                success = false,
+                status = "ERROR",
+                message = "Set ${missingEbayListingConfig.joinToString(", ")} in AI Studio Secrets before publishing an eBay offer.",
+            )
+        }
         return try {
             val bearer = "Bearer ${credentials.ebayToken}"
             val sku = sanitizedSku(card)
@@ -249,6 +263,7 @@ class MarketplaceCrossListService(
             val query = "${card.characterOrPlayer} ${card.cardSet} ${card.cardNumber}".trim()
             val searchRes = tcgPlayerApi.searchProducts(
                 bearerAuth = bearer,
+                categoryId = TcgPlayerCatalog.categoryIdFor(card.sportOrGame),
                 queryBody = mapOf(
                     "sort" to "Relevance",
                     "limit" to 5,
