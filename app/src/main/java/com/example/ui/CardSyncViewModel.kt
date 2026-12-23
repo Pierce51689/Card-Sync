@@ -385,7 +385,7 @@ class CardSyncViewModel(
                     marketStatusMessage = "Polling eBay & TCGPlayer sold listings...",
                 )
             }
-            priceService.fetchLiveValuation(query, draft.category).fold(
+            priceService.fetchLiveValuation(query, draft.category, draft.sportOrGame).fold(
                 onSuccess = { valuation ->
                     val dollars = String.format(java.util.Locale.US, "%.2f", valuation.medianPriceCents / 100.0)
                     _scanDraft.update {
@@ -603,7 +603,7 @@ class CardSyncViewModel(
         viewModelScope.launch {
             val category = CardCategory.fromLabel(card.category)
             val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
-            priceService.fetchLiveValuation(query, category).fold(
+            priceService.fetchLiveValuation(query, category, card.sportOrGame).fold(
                 onSuccess = { valuation ->
                     repository.updateCardPriceAndListings(card = card, newValuation = valuation)
                     _bannerMessage.value = "Updated ${card.title}: ${valuation.statusMessage}"
@@ -818,7 +818,7 @@ class CardSyncViewModel(
             for (card in currentCards.filter { it.listingStatus != ListingStatus.SOLD.name }) {
                 val category = CardCategory.fromLabel(card.category)
                 val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
-                val res = priceService.fetchLiveValuation(query, category)
+                val res = priceService.fetchLiveValuation(query, category, card.sportOrGame)
                 res.fold(
                     onSuccess = { valuation ->
                         repository.updateCardPriceAndListings(card = card, newValuation = valuation)
@@ -866,7 +866,9 @@ class CardSyncViewModel(
 
     fun setDailySyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            repository.updateDailySyncPreference(enabled)
+            repository.updateDailySyncPreference(enabled).onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to update daily sync preference."
+            }
         }
     }
 

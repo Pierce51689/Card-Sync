@@ -195,7 +195,7 @@ class BatchUploadCoordinator(
                 val query = "${item.characterOrPlayer} ${item.releaseYear} ${item.cardSet} ${item.cardNumber}".trim()
                 updateItem(item.id) { it.copy(stage = BatchItemStage.PRICING) }
                 val res = priceSemaphore.withPermit {
-                    pricePipeline.fetchLiveValuation(query, item.category)
+                    pricePipeline.fetchLiveValuation(query, item.category, item.sportOrGame)
                 }
                 res.fold(
                     onSuccess = { valuation ->
@@ -524,7 +524,7 @@ class BatchUploadCoordinator(
                 if (query.isNotBlank()) {
                     updateItem(itemId) { it.copy(stage = BatchItemStage.PRICING) }
                     val priceRes = priceSemaphore.withPermit {
-                        pricePipeline.fetchLiveValuation(query, analysis.category)
+                        pricePipeline.fetchLiveValuation(query, analysis.category, analysis.sportOrGame)
                     }
                     priceRes.fold(
                         onSuccess = { valuation ->

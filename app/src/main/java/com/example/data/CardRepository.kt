@@ -143,13 +143,27 @@ class CardRepository(
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not authenticated"))
         val path = "users/$uid"
         return try {
-            db.collection("users").document(uid)
-                .update(
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to "Collector",
+                        "dailySyncEnabled" to enabled,
+                        "defaultMarginPercent" to 10L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                docRef.update(
                     mapOf(
                         "dailySyncEnabled" to enabled,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -409,7 +423,7 @@ class CardRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, path)
-            emptyList()
+            throw e
         }
     }
 

@@ -9,6 +9,7 @@ import com.example.network.EbayCreateOfferRequest
 import com.example.network.EbayCreateOfferResponse
 import com.example.network.EbayInventoryItemRequest
 import com.example.network.EbayPublishOfferResponse
+import com.example.network.EbaySalesSearchResponse
 import com.example.network.EbaySearchResponse
 import com.example.network.FacebookCatalogProductRequest
 import com.example.network.FacebookCatalogProductResponse
@@ -68,6 +69,13 @@ class MarketplaceCrossListServiceTest {
             filter: String,
         ) = EbaySearchResponse()
 
+        override suspend fun searchSoldListings(
+            bearerAuth: String,
+            query: String,
+            limit: Int,
+            sort: String,
+        ) = EbaySalesSearchResponse()
+
         override suspend fun createOrReplaceInventoryItem(
             bearerAuth: String,
             contentLanguage: String,
@@ -106,6 +114,7 @@ class MarketplaceCrossListServiceTest {
 
         override suspend fun searchProducts(
             bearerAuth: String,
+            categoryId: Int,
             queryBody: Map<String, Any>,
         ) = TcgCatalogSearchResponse(results = listOf(4242L))
 

@@ -82,6 +82,7 @@ import com.example.auth.authStateFlow
 import com.example.auth.signOutUser
 import com.example.data.CardRepository
 import com.example.data.SpreadsheetRepository
+import com.example.firebase.FirebaseBootstrap
 import com.example.firebase.configureAppCheck
 import com.example.model.BatchLaunchAction
 import com.example.network.MarketPriceService
@@ -101,6 +102,7 @@ import com.example.ui.batch.FirestoreBatchInventoryGateway
 import com.example.ui.dispatchAgentAction
 import com.example.ui.screens.AiAgentDashPanel
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.MissingFirebaseConfigScreen
 import com.example.ui.screens.BatchManagerScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.InventorySpreadsheetScreen
@@ -131,13 +133,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Step 1: Configure Firebase App Check with launch intent before any UI or ViewModels
-        configureAppCheck(this, intent)
+        // Step 1: Initialize Firebase (safe when google-services.json is absent) and App Check
+        val firebaseReady = FirebaseBootstrap.ensureInitialized(this)
+        if (firebaseReady) {
+            configureAppCheck(this, intent)
+        }
 
         enableEdgeToEdge()
         setContent {
             CardSyncTheme {
-                AppRoot()
+                if (firebaseReady) {
+                    AppRoot()
+                } else {
+                    MissingFirebaseConfigScreen()
+                }
             }
         }
     }

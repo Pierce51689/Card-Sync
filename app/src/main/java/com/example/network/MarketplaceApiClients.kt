@@ -237,6 +237,19 @@ data class EbayPublishOfferResponse(
     val listingId: String = "",
 )
 
+@JsonClass(generateAdapter = true)
+data class EbaySalesSearchResponse(
+    val itemSales: List<EbayItemSaleDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayItemSaleDto(
+    val itemId: String = "",
+    val title: String = "",
+    val lastSoldPrice: EbayPriceDto? = null,
+    val lastSoldDate: String? = null,
+)
+
 interface EbayApiService {
     @GET("buy/browse/v1/item_summary/search")
     suspend fun searchRecentListings(
@@ -246,6 +259,14 @@ interface EbayApiService {
         @Query("sort") sort: String = "newlyListed",
         @Query("filter") filter: String = "buyingOptions:{FIXED_PRICE|AUCTION}",
     ): EbaySearchResponse
+
+    @GET("buy/marketplace_insights/v1_beta/item_sales/search")
+    suspend fun searchSoldListings(
+        @Header("Authorization") bearerAuth: String,
+        @Query("q") query: String,
+        @Query("limit") limit: Int = 10,
+        @Query("sort") sort: String = "-lastSoldDate",
+    ): EbaySalesSearchResponse
 
     @PUT("sell/inventory/v1/inventory_item/{sku}")
     suspend fun createOrReplaceInventoryItem(
@@ -336,9 +357,10 @@ data class TcgSkuInventoryResultDto(
 )
 
 interface TcgPlayerApiService {
-    @POST("catalog/categories/3/search")
+    @POST("catalog/categories/{categoryId}/search")
     suspend fun searchProducts(
         @Header("Authorization") bearerAuth: String,
+        @Path("categoryId") categoryId: Int,
         @Body queryBody: Map<String, @JvmSuppressWildcards Any>,
     ): TcgCatalogSearchResponse
 

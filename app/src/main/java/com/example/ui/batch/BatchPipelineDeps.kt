@@ -56,6 +56,7 @@ interface BatchPricePipeline {
     suspend fun fetchLiveValuation(
         query: String,
         category: CardCategory,
+        sportOrGame: String = "",
     ): Result<MarketValuationResult>
 }
 
@@ -138,7 +139,8 @@ class DefaultBatchPricePipeline(
     override suspend fun fetchLiveValuation(
         query: String,
         category: CardCategory,
-    ): Result<MarketValuationResult> = priceService.fetchLiveValuation(query, category)
+        sportOrGame: String,
+    ): Result<MarketValuationResult> = priceService.fetchLiveValuation(query, category, sportOrGame)
 }
 
 class FirestoreBatchInventoryGateway(

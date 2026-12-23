@@ -27,6 +27,7 @@ class MarketPriceService(
     suspend fun fetchLiveValuation(
         query: String,
         category: CardCategory,
+        sportOrGame: String = "",
     ): Result<MarketValuationResult> = withContext(Dispatchers.IO) {
         try {
             val ebayNeeded = if (category == CardCategory.SPORTS) 10 else 5
@@ -35,14 +36,23 @@ class MarketPriceService(
             val notes = mutableListOf<String>()
 
             if (ApiCredentialsConfig.isEbayConfigured()) {
-                val ebayRes = ebayApi.searchRecentListings(
-                    bearerAuth = "Bearer ${ApiCredentialsConfig.ebayOAuthToken}",
-                    query = query,
-                    limit = ebayNeeded,
-                )
-                ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
-                    val cents = summary.price?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
-                    if (cents != null && cents > 0L) ebaySales.add(cents)
+                val bearer = "Bearer ${ApiCredentialsConfig.ebayOAuthToken}"
+                val soldPrices = fetchEbaySoldPrices(bearer, query, ebayNeeded)
+                if (soldPrices.isNotEmpty()) {
+                    ebaySales.addAll(soldPrices)
+                } else {
+                    val ebayRes = ebayApi.searchRecentListings(
+                        bearerAuth = bearer,
+                        query = query,
+                        limit = ebayNeeded,
+                    )
+                    ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
+                        val cents = summary.price?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
+                        if (cents != null && cents > 0L) ebaySales.add(cents)
+                    }
+                    if (ebaySales.isNotEmpty()) {
+                        notes.add("eBay sold comps unavailable; using active asking prices")
+                    }
                 }
             } else {
                 notes.add("EBAY_OAUTH_TOKEN not set in Secrets")
@@ -50,32 +60,33 @@ class MarketPriceService(
 
             if (category == CardCategory.TCG) {
                 if (ApiCredentialsConfig.isTcgPlayerConfigured()) {
+                    val categoryId = TcgPlayerCatalog.categoryIdFor(sportOrGame.ifBlank { query })
                     val searchRes = tcgPlayerApi.searchProducts(
                         bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
+                        categoryId = categoryId,
                         queryBody = mapOf(
                             "sort" to "Relevance",
-                            "limit" to 3,
+                            "limit" to 5,
                             "filters" to listOf(
                                 mapOf("name" to "ProductName", "values" to listOf(query))
                             ),
                         ),
                     )
-                    val firstId = searchRes.results.firstOrNull()
-                    if (firstId != null) {
+                    val productIds = searchRes.results.take(5)
+                    if (productIds.isNotEmpty()) {
                         val pricing = tcgPlayerApi.getProductPricing(
                             bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
-                            productIds = firstId.toString(),
+                            productIds = productIds.joinToString(","),
                         )
-                        pricing.results.firstOrNull()?.let { p ->
-                            val candidates = listOfNotNull(
-                                p.lowPrice,
-                                p.directLowPrice,
-                                p.marketPrice,
-                                p.midPrice,
-                                p.highPrice,
-                            ).map { (it * 100.0).roundToLong() }.filter { it > 0L }
-                            tcgSales.addAll(candidates.take(5))
+                        pricing.results.forEach { p ->
+                            val market = listOfNotNull(p.marketPrice, p.midPrice, p.lowPrice)
+                                .firstOrNull { it > 0.0 }
+                            val cents = market?.times(100.0)?.roundToLong()
+                            if (cents != null && cents > 0L) tcgSales.add(cents)
                         }
+                    }
+                    if (tcgSales.isNotEmpty()) {
+                        notes.add("TCGPlayer catalog market prices")
                     }
                 } else {
                     notes.add("TCGPLAYER_BEARER_TOKEN not set in Secrets")
@@ -98,9 +109,9 @@ class MarketPriceService(
                 category = category,
                 sourceLabel = "LIVE_API",
                 statusMessage = if (notes.isEmpty()) {
-                    "Synced ${ebaySales.size} eBay + ${tcgSales.size} TCGPlayer transactions"
+                    "Synced ${ebaySales.size} eBay sold + ${tcgSales.size} TCGPlayer market prices"
                 } else {
-                    "Partial sync (${notes.joinToString(", ")})"
+                    "Synced ${ebaySales.size} eBay + ${tcgSales.size} TCGPlayer prices (${notes.joinToString(", ")})"
                 },
             )
             Result.success(result)
@@ -244,6 +255,27 @@ class MarketPriceService(
         } catch (e: Exception) {
             Log.e(TAG, "Shopify publish failed", e)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchEbaySoldPrices(
+        bearer: String,
+        query: String,
+        limit: Int,
+    ): List<Long> {
+        return try {
+            ebayApi.searchSoldListings(
+                bearerAuth = bearer,
+                query = query,
+                limit = limit,
+            ).itemSales.mapNotNull { sale ->
+                sale.lastSoldPrice?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
+            }.filter { it > 0L }.take(limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "eBay Marketplace Insights sold search unavailable; falling back to Browse API", e)
+            emptyList()
         }
     }
 

@@ -99,6 +99,7 @@ class BatchUploadCoordinatorTest {
         override suspend fun fetchLiveValuation(
             query: String,
             category: CardCategory,
+            sportOrGame: String,
         ): Result<MarketValuationResult> {
             callCount.incrementAndGet()
             return Result.success(
