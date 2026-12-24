@@ -179,4 +179,52 @@
     <string name="cd_ai_dash_copy">Copy reply</string>
     <string name="cd_ai_dash_attached_preview">Attached image preview</string>
     <string name="cd_ai_dash_dismiss_hint">Dismiss key setup note</string>
+
+    <!-- Graded Slab Barcode & QR Lookup -->
+    <string name="slab_scan_button">Scan Graded Slab (QR / Barcode)</string>
+    <string name="slab_scanner_title">Graded Slab Lookup</string>
+    <string name="slab_scanner_subtitle">PSA • BGS • CGC • SGC — TCG, Pokemon &amp; Sports</string>
+    <string name="slab_tab_camera">Live Scan</string>
+    <string name="slab_tab_manual">Manual Cert</string>
+    <string name="slab_pick_photo">Scan Photo</string>
+    <string name="slab_camera_hint">Point at the slab QR code or barcode</string>
+    <string name="slab_camera_permission_title">Scan Slab Barcodes Live</string>
+    <string name="slab_camera_permission_body">Allow camera access to scan PSA, BGS, CGC, and SGC slab barcodes or QR codes on-device. You can also scan an existing photo or enter a cert number manually.</string>
+    <string name="slab_camera_permission_grant">Enable Camera</string>
+    <string name="slab_camera_permission_settings">Open Settings</string>
+    <string name="slab_manual_label">Certification Number</string>
+    <string name="slab_manual_hint">e.g. 12345678</string>
+    <string name="slab_manual_lookup">Lookup Cert</string>
+    <string name="slab_manual_error">Enter a 5–14 digit cert number or paste a PSA/BGS/CGC/SGC cert URL.</string>
+    <string name="slab_photo_not_found">No supported slab barcode or QR code found in that photo. Try closer framing or manual entry.</string>
+    <string name="slab_barcode_unrecognized">Scanned \"%1$s\" — select a grader under Manual Cert to link it.</string>
+    <string name="slab_detected_title">Slab Linked</string>
+    <string name="slab_detected_note">SKU, tags, and official cert link will be added. Snap or upload the slab front so AI reads the card label.</string>
+    <string name="slab_apply_button">Apply to Card</string>
+    <string name="slab_open_cert">Open Cert</string>
+    <string name="slab_rescan">Scan Again</string>
+    <string name="slab_clear_button">Remove</string>
+    <string name="slab_listing_url_label">Cert / Listing URL</string>
+    <string name="cd_slab_close">Close slab scanner</string>
+    <string name="cd_slab_torch">Toggle flashlight for glare-free slab scan</string>
+    <string name="cd_slab_open_cert">Open official grader certificate page</string>
+    <string name="cd_slab_remove">Remove linked slab certificate</string>
+
+    <!-- eBay Business Policies Lookup -->
+    <string name="ebay_policy_status_label">eBay Business Policy IDs</string>
+    <string name="ebay_policy_status_auto">Auto-lookup</string>
+    <string name="ebay_policy_help_note">In Seller Hub, go to Account &gt; Business policies and open each policy—the ID is in the page URL. Or use the Account API lookup below (getFulfillmentPolicies, getPaymentPolicies, getReturnPolicies) to list and copy them into AI Studio Secrets.</string>
+    <string name="ebay_policy_fetch_button">Policy IDs</string>
+    <string name="ebay_seller_hub_button">Seller Hub</string>
+    <string name="cd_open_ebay_seller_hub">Open eBay Seller Hub in browser</string>
+    <string name="quick_link_fb_marketplace">FB Marketplace</string>
+    <string name="cd_open_fb_marketplace">Open Facebook Marketplace in browser</string>
+    <string name="quick_link_claude">Claude</string>
+    <string name="cd_open_claude_portal">Open Claude CardSync page in browser</string>
+    <string name="quick_link_grok">Grok</string>
+    <string name="cd_open_grok_portal">Open Grok CardSync page in browser</string>
+    <string name="ebay_policy_dialog_title">eBay Business Policy IDs</string>
+    <string name="ebay_policy_none_found">No policies returned for EBAY_US.</string>
+    <string name="ebay_policy_copied">Copied policy ID %1$s</string>
+    <string name="cd_ebay_policy_copy">Copy policy ID %1$s</string>
 </resources>

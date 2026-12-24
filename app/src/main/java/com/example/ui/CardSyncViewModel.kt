@@ -18,10 +18,13 @@ import com.example.model.PriceSnapshot
 import com.example.model.TradingCard
 import com.example.model.UserProfile
 import com.example.model.buildStandardDescription
+import com.example.network.EbayBusinessPoliciesLookup
 import com.example.network.MarketPriceService
 import com.example.network.MarketplaceCrossListService
 import com.example.vision.CardImageProcessor
+import com.example.vision.ParsedSlabCert
 import com.example.vision.ProcessedCardImage
+import com.example.vision.SlabCertParser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -84,6 +87,8 @@ data class ScanDraftState(
     val formattedDescription: String = "",
     val tagsInput: String = "",
     val sku: String = "",
+    val listingUrl: String = "",
+    val detectedSlab: ParsedSlabCert? = null,
     val quantity: String = "1",
     val costBasisDollars: String = "",
     val ebayCompsInput: String = "",
@@ -211,6 +216,9 @@ class CardSyncViewModel(
 
     private val _crossListingCardIds = MutableStateFlow<Set<String>>(emptySet())
     val crossListingCardIds: StateFlow<Set<String>> = _crossListingCardIds.asStateFlow()
+
+    private val _ebayPoliciesState = MutableStateFlow<UiState<EbayBusinessPoliciesLookup>?>(null)
+    val ebayPoliciesState: StateFlow<UiState<EbayBusinessPoliciesLookup>?> = _ebayPoliciesState.asStateFlow()
 
     private var reprocessJob: Job? = null
 
@@ -366,7 +374,9 @@ class CardSyncViewModel(
                 category = analysis.category,
                 sportOrGame = analysis.sportOrGame,
                 formattedDescription = analysis.formattedDescription,
-                tagsInput = analysis.tags.joinToString(", "),
+                tagsInput = draft.detectedSlab?.let { slab ->
+                    SlabCertParser.mergeTags(analysis.tags.joinToString(", "), slab.suggestedTags)
+                } ?: analysis.tags.joinToString(", "),
                 sku = draft.sku.ifBlank { skuAuto },
                 aiStatusMessage = "AI identified: ${analysis.formattedDescription}",
             )
@@ -470,6 +480,32 @@ class CardSyncViewModel(
         }
     }
 
+    fun applySlabCert(cert: ParsedSlabCert) {
+        _scanDraft.update { draft ->
+            draft.copy(
+                detectedSlab = cert,
+                sku = cert.suggestedSku,
+                listingUrl = cert.verifyUrl,
+                tagsInput = SlabCertParser.mergeTags(draft.tagsInput, cert.suggestedTags),
+                errorMessage = null,
+                aiStatusMessage = "Slab linked: ${cert.displayLabel}. Snap or upload the slab front for AI label reading.",
+            )
+        }
+    }
+
+    fun clearSlabCert() {
+        _scanDraft.update { draft ->
+            val oldSlab = draft.detectedSlab
+            val clearUrl = oldSlab != null && draft.listingUrl == oldSlab.verifyUrl
+            val clearSku = oldSlab != null && draft.sku == oldSlab.suggestedSku
+            draft.copy(
+                detectedSlab = null,
+                listingUrl = if (clearUrl) "" else draft.listingUrl,
+                sku = if (clearSku) "" else draft.sku,
+            )
+        }
+    }
+
     fun resetScanDraft() {
         _scanDraft.value = ScanDraftState()
     }
@@ -527,6 +563,7 @@ class CardSyncViewModel(
             thumbnailBase64 = draft.processedImage?.thumbnailBase64.orEmpty(),
             listedPlatforms = emptyList(),
             listingStatus = ListingStatus.DRAFT.name,
+            listingUrl = draft.listingUrl.trim(),
         )
 
         viewModelScope.launch {
@@ -870,6 +907,26 @@ class CardSyncViewModel(
                 _bannerMessage.value = err.localizedMessage ?: "Failed to update daily sync preference."
             }
         }
+    }
+
+    fun fetchEbayBusinessPolicies() {
+        viewModelScope.launch {
+            _ebayPoliciesState.value = UiState.Loading
+            crossListService.fetchEbayBusinessPolicies().fold(
+                onSuccess = { lookup ->
+                    _ebayPoliciesState.value = UiState.Success(lookup)
+                },
+                onFailure = { err ->
+                    _ebayPoliciesState.value = UiState.Error(
+                        err.localizedMessage ?: "Unable to fetch eBay business policies."
+                    )
+                },
+            )
+        }
+    }
+
+    fun clearEbayBusinessPolicies() {
+        _ebayPoliciesState.value = null
     }
 
     private fun unwrapFirestoreError(error: Throwable): Throwable {

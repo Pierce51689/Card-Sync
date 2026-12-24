@@ -60,6 +60,10 @@ enum class AiPipelineMode(
         label = "Fast Gemini",
         description = "Single-pass streaming answer via built-in Firebase AI",
     ),
+    DEEP_RESEARCH(
+        label = "Deep Search",
+        description = "Gemini 4 Hydrogen • high thinking, Google Search grounding & 65K output tokens",
+    ),
 }
 
 enum class AiAgentSkill(
@@ -236,6 +240,11 @@ enum class AiAgentSkill(
     ),
 }
 
+data class GroundingSource(
+    val title: String,
+    val uri: String,
+)
+
 data class ProviderReply(
     val provider: AiProvider,
     val modelId: String,
@@ -245,6 +254,8 @@ data class ProviderReply(
     val totalTokens: Int = 0,
     val latencyMs: Long = 0L,
     val error: String? = null,
+    val groundingSources: List<GroundingSource> = emptyList(),
+    val searchQueries: List<String> = emptyList(),
 ) {
     val isSuccess: Boolean get() = error == null && text.isNotBlank()
 }
@@ -363,6 +374,8 @@ data class AgentMessage(
     val actions: List<AgentAction> = emptyList(),
     val executedActionIds: Set<String> = emptySet(),
     val notice: String? = null,
+    val groundingSources: List<GroundingSource> = emptyList(),
+    val searchQueries: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
 )
 

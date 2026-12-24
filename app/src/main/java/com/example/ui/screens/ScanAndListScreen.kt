@@ -30,12 +30,16 @@ import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -67,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.export.CsvAndShareExporter
 import com.example.model.CardCategory
 import com.example.model.CardCondition
 import com.example.model.MarketplacePlatform
@@ -79,6 +84,7 @@ import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioWhite
+import com.example.vision.ParsedSlabCert
 import java.io.File
 import java.util.Locale
 
@@ -96,11 +102,14 @@ fun ScanAndListScreen(
     onSaveToSpreadsheet: () -> Unit,
     onResetDraft: () -> Unit,
     onViewInSpreadsheet: () -> Unit,
+    onApplySlabCert: (ParsedSlabCert) -> Unit = {},
+    onClearSlabCert: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showHighResCamera by rememberSaveable { mutableStateOf(false) }
+    var showSlabScanner by rememberSaveable { mutableStateOf(false) }
     val cameraUnavailableMsg = stringResource(R.string.batch_camera_unavailable)
 
     // Zero-permission Android Photo Picker
@@ -220,6 +229,98 @@ fun ScanAndListScreen(
                                 Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Upload Photo")
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = { showSlabScanner = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("scan_slab_button"),
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.slab_scan_button))
+                        }
+
+                        draft.detectedSlab?.let { slab ->
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                color = EmeraldGain.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, EmeraldGain.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detected_slab_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Verified,
+                                            contentDescription = null,
+                                            tint = EmeraldGain,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${stringResource(R.string.slab_detected_title)}: ${slab.displayLabel}",
+                                                style = MaterialTheme.typography.titleSmall.copy(
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                ),
+                                            )
+                                            Text(
+                                                text = "SKU ${slab.suggestedSku} • ${slab.grader.displayName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        androidx.compose.material3.IconButton(
+                                            onClick = onClearSlabCert,
+                                            modifier = Modifier.testTag("detected_slab_remove_icon_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.cd_slab_remove),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = { CsvAndShareExporter.openExternalUrl(context, slab.verifyUrl) },
+                                            modifier = Modifier.testTag("detected_slab_open_cert_button"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.OpenInNew,
+                                                contentDescription = stringResource(R.string.cd_slab_open_cert),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(stringResource(R.string.slab_open_cert))
+                                        }
+                                        TextButton(
+                                            onClick = onClearSlabCert,
+                                            modifier = Modifier.testTag("detected_slab_clear_button"),
+                                        ) {
+                                            Text(stringResource(R.string.slab_clear_button))
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -525,6 +626,15 @@ fun ScanAndListScreen(
                             placeholder = { Text("pokemon, jungle, 1999, mint, wotc") },
                             modifier = Modifier.fillMaxWidth(),
                         )
+
+                        OutlinedTextField(
+                            value = draft.listingUrl,
+                            onValueChange = { v -> onUpdateDraft { it.copy(listingUrl = v) } },
+                            label = { Text(stringResource(R.string.slab_listing_url_label)) },
+                            placeholder = { Text("https://www.psacard.com/cert/...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("scan_listing_url_input"),
+                        )
                     }
                 }
             }
@@ -771,6 +881,16 @@ fun ScanAndListScreen(
             onShowMessage = { msg ->
                 onUpdateDraft { it.copy(errorMessage = msg) }
             },
+        )
+    }
+
+    if (showSlabScanner) {
+        SlabScannerDialog(
+            onCertApplied = { cert ->
+                showSlabScanner = false
+                onApplySlabCert(cert)
+            },
+            onClose = { showSlabScanner = false },
         )
     }
 }

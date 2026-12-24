@@ -135,7 +135,7 @@ fun AuthScreen(
                                 .align(Alignment.TopStart),
                         ) {
                             Text(
-                                text = "TCG & SPORTS CARD STUDIO",
+                                text = "TCG, POKEMON & SPORTS CARDS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.inverseOnSurface,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),

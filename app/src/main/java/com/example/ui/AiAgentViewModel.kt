@@ -223,6 +223,8 @@ class AiAgentViewModel(
                         latencyMs = result.latencyMs,
                         actions = result.actions,
                         notice = result.notice,
+                        groundingSources = result.groundingSources,
+                        searchQueries = result.searchQueries,
                     ),
                     addedTokens = result.totalTokens,
                 )

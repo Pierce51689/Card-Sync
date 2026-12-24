@@ -11,6 +11,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -31,7 +32,11 @@ private const val GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val GEMINI_PRIMARY_TIMEOUT_MS = 25_000L
 private const val GEMINI_FALLBACK_TIMEOUT_MS = 35_000L
+private const val GEMINI_DEEP_PRIMARY_TIMEOUT_MS = 50_000L
+private const val GEMINI_DEEP_FALLBACK_TIMEOUT_MS = 30_000L
 private const val GEMINI_MAX_OUTPUT_TOKENS = 8192
+private const val GEMINI_DEEP_MAX_OUTPUT_TOKENS = 65_536
+private const val GEMINI_DEEP_FALLBACK_MAX_TOKENS = 16_384
 private const val MAX_PARSED_ACTIONS = 5
 
 private val TRANSIENT_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -80,6 +85,8 @@ data class OrchestrationResult(
     val latencyMs: Long,
     val actions: List<AgentAction>,
     val notice: String? = null,
+    val groundingSources: List<GroundingSource> = emptyList(),
+    val searchQueries: List<String> = emptyList(),
 )
 
 /**
@@ -112,6 +119,34 @@ class MultiLlmAgentOrchestrator(
         buildGeminiModel(GEMINI_FALLBACK_MODEL, ThinkingLevel.MINIMAL)
     }
 
+    private val deepResearchGemini by lazy {
+        Firebase.ai.generativeModel(
+            modelName = GEMINI_PRIMARY_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.35f
+                maxOutputTokens = GEMINI_DEEP_MAX_OUTPUT_TOKENS
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.HIGH
+                }
+            },
+            tools = listOf(Tool.googleSearch()),
+        )
+    }
+
+    private val deepResearchFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = GEMINI_FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.35f
+                maxOutputTokens = GEMINI_DEEP_FALLBACK_MAX_TOKENS
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            tools = listOf(Tool.googleSearch()),
+        )
+    }
+
     suspend fun runPipeline(
         userPrompt: String,
         skill: AiAgentSkill,
@@ -128,13 +163,18 @@ class MultiLlmAgentOrchestrator(
         val systemPrompt = buildSystemPrompt(skill)
         val contextualUserPrompt = buildContextualUserPrompt(contextSnapshot, userPrompt)
 
-        if (mode == AiPipelineMode.FAST_SINGLE) {
-            onStatus("Streaming ${AiProvider.GEMINI.displayName}…")
+        if (mode == AiPipelineMode.FAST_SINGLE || mode == AiPipelineMode.DEEP_RESEARCH) {
+            val deepMode = mode == AiPipelineMode.DEEP_RESEARCH
+            onStatus(
+                if (deepMode) "Deep Search via ${AiProvider.GEMINI.displayName} (High thinking + Google Search)…"
+                else "Streaming ${AiProvider.GEMINI.displayName}…"
+            )
             val reply = queryGemini(
                 systemPrompt = systemPrompt,
                 history = history,
                 userPrompt = contextualUserPrompt,
                 bitmap = attachedBitmap,
+                deepSearch = deepMode,
                 onChunk = onStreamChunk,
             )
             val latency = System.currentTimeMillis() - started
@@ -150,6 +190,8 @@ class MultiLlmAgentOrchestrator(
                 totalTokens = reply.totalTokens,
                 latencyMs = latency,
                 actions = actions,
+                groundingSources = reply.groundingSources,
+                searchQueries = reply.searchQueries,
             )
         }
 
@@ -303,6 +345,7 @@ class MultiLlmAgentOrchestrator(
         history: List<ChatHistoryTurn>,
         userPrompt: String,
         bitmap: Bitmap?,
+        deepSearch: Boolean = false,
         onChunk: ((String) -> Unit)?,
     ): ProviderReply {
         val started = System.currentTimeMillis()
@@ -328,8 +371,10 @@ class MultiLlmAgentOrchestrator(
         }
 
         return try {
-            val (modelUsed, text, promptTok, outTok, totalTok) = runGeminiWithFallback { model, modelName ->
+            val output = runGeminiWithFallback(deepSearch = deepSearch) { model, modelName ->
                 val sb = StringBuilder()
+                val sourcesByUri = linkedMapOf<String, GroundingSource>()
+                val queriesSet = linkedSetOf<String>()
                 var pTok = 0
                 var cTok = 0
                 var tTok = 0
@@ -344,6 +389,23 @@ class MultiLlmAgentOrchestrator(
                         cTok = usage.candidatesTokenCount ?: 0
                         tTok = usage.totalTokenCount
                     }
+                    val grounding = chunk.candidates.firstOrNull()?.groundingMetadata
+                    if (grounding != null) {
+                        grounding.webSearchQueries.forEach { q ->
+                            val cleanQ = q.trim()
+                            if (cleanQ.isNotEmpty()) queriesSet.add(cleanQ)
+                        }
+                        grounding.groundingChunks.forEach { gChunk ->
+                            val web = gChunk.web ?: return@forEach
+                            val uri = web.uri?.trim().orEmpty()
+                            if (uri.startsWith("https://", ignoreCase = true) ||
+                                uri.startsWith("http://", ignoreCase = true)
+                            ) {
+                                val title = web.title?.trim().orEmpty().ifBlank { uri }
+                                sourcesByUri.putIfAbsent(uri, GroundingSource(title = title, uri = uri))
+                            }
+                        }
+                    }
                 }
                 GeminiStreamOutput(
                     modelName = modelName,
@@ -351,17 +413,21 @@ class MultiLlmAgentOrchestrator(
                     promptTokens = pTok,
                     completionTokens = cTok,
                     totalTokens = if (tTok > 0) tTok else pTok + cTok,
+                    groundingSources = sourcesByUri.values.toList(),
+                    searchQueries = queriesSet.toList(),
                 )
             }
             ProviderReply(
                 provider = AiProvider.GEMINI,
-                modelId = modelUsed,
-                text = text,
-                promptTokens = promptTok,
-                completionTokens = outTok,
-                totalTokens = totalTok,
+                modelId = output.modelName,
+                text = output.text,
+                promptTokens = output.promptTokens,
+                completionTokens = output.completionTokens,
+                totalTokens = output.totalTokens,
                 latencyMs = System.currentTimeMillis() - started,
-                error = if (text.isBlank()) "Gemini returned an empty response." else null,
+                error = if (output.text.isBlank()) "Gemini returned an empty response." else null,
+                groundingSources = output.groundingSources,
+                searchQueries = output.searchQueries,
             )
         } catch (e: TimeoutCancellationException) {
             Log.w(TAG, "Gemini timed out after fallback", e)
@@ -392,13 +458,20 @@ class MultiLlmAgentOrchestrator(
         val promptTokens: Int,
         val completionTokens: Int,
         val totalTokens: Int,
+        val groundingSources: List<GroundingSource> = emptyList(),
+        val searchQueries: List<String> = emptyList(),
     )
 
     private suspend fun runGeminiWithFallback(
+        deepSearch: Boolean = false,
         block: suspend (GenerativeModel, String) -> GeminiStreamOutput,
     ): GeminiStreamOutput {
+        val primaryModel = if (deepSearch) deepResearchGemini else primaryGemini
+        val fallbackModel = if (deepSearch) deepResearchFallback else fallbackGemini
+        val primaryTimeout = if (deepSearch) GEMINI_DEEP_PRIMARY_TIMEOUT_MS else GEMINI_PRIMARY_TIMEOUT_MS
+        val fallbackTimeout = if (deepSearch) GEMINI_DEEP_FALLBACK_TIMEOUT_MS else GEMINI_FALLBACK_TIMEOUT_MS
         try {
-            return withTimeout(GEMINI_PRIMARY_TIMEOUT_MS) { block(primaryGemini, GEMINI_PRIMARY_MODEL) }
+            return withTimeout(primaryTimeout) { block(primaryModel, GEMINI_PRIMARY_MODEL) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary Gemini timed out; failing over to $GEMINI_FALLBACK_MODEL")
@@ -408,7 +481,7 @@ class MultiLlmAgentOrchestrator(
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary Gemini transient error; failing over to $GEMINI_FALLBACK_MODEL")
         }
-        return withTimeout(GEMINI_FALLBACK_TIMEOUT_MS) { block(fallbackGemini, GEMINI_FALLBACK_MODEL) }
+        return withTimeout(fallbackTimeout) { block(fallbackModel, GEMINI_FALLBACK_MODEL) }
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {

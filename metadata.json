@@ -1,6 +1,6 @@
 {
   "name": "CardSync",
-  "description": "Trading card inventory, AI card recognition, Shopify & marketplace cross-lister, and daily price trend tracker.",
+  "description": "TCG, Pokemon & sports trading card inventory, AI card recognition, graded slab lookup, marketplace cross-lister, and daily price trend tracker.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

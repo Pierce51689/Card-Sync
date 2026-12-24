@@ -25,6 +25,19 @@ data class CrossListOutcome(
     val message: String = "",
 )
 
+data class EbayBusinessPolicyEntry(
+    val id: String,
+    val name: String,
+    val isDefault: Boolean = false,
+)
+
+data class EbayBusinessPoliciesLookup(
+    val fulfillmentPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
+    val paymentPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
+    val returnPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
+    val partialError: String? = null,
+)
+
 class MarketplaceCrossListService(
     private val marketPriceService: MarketPriceService = MarketPriceService(),
     private val ebayApi: EbayApiService = MarketplaceRetrofitFactory.ebayService,
@@ -195,10 +208,33 @@ class MarketplaceCrossListService(
             }
 
             val locationKey = credentials.ebayLocationKey.takeIf { ApiCredentialsConfig.isConfiguredValue(it) }
+            val configuredFulfillment = credentials.ebayFulfillmentPolicyId.trim()
+                .takeIf { ApiCredentialsConfig.isConfiguredPolicyId(it) }
+            val configuredPayment = credentials.ebayPaymentPolicyId.trim()
+                .takeIf { ApiCredentialsConfig.isConfiguredPolicyId(it) }
+            val configuredReturn = credentials.ebayReturnPolicyId.trim()
+                .takeIf { ApiCredentialsConfig.isConfiguredPolicyId(it) }
+
+            val resolvedFulfillment = configuredFulfillment ?: resolveDefaultPolicyId {
+                ebayApi.getFulfillmentPolicies(bearerAuth = bearer)
+                    .fulfillmentPolicies
+                    .map { it.fulfillmentPolicyId to it.categoryTypes.any(EbayPolicyCategoryTypeDto::default) }
+            }
+            val resolvedPayment = configuredPayment ?: resolveDefaultPolicyId {
+                ebayApi.getPaymentPolicies(bearerAuth = bearer)
+                    .paymentPolicies
+                    .map { it.paymentPolicyId to it.categoryTypes.any(EbayPolicyCategoryTypeDto::default) }
+            }
+            val resolvedReturn = configuredReturn ?: resolveDefaultPolicyId {
+                ebayApi.getReturnPolicies(bearerAuth = bearer)
+                    .returnPolicies
+                    .map { it.returnPolicyId to it.categoryTypes.any(EbayPolicyCategoryTypeDto::default) }
+            }
+
             val policies = EbayListingPoliciesDto(
-                fulfillmentPolicyId = credentials.ebayFulfillmentPolicyId.takeIf { ApiCredentialsConfig.isConfiguredValue(it) },
-                paymentPolicyId = credentials.ebayPaymentPolicyId.takeIf { ApiCredentialsConfig.isConfiguredValue(it) },
-                returnPolicyId = credentials.ebayReturnPolicyId.takeIf { ApiCredentialsConfig.isConfiguredValue(it) },
+                fulfillmentPolicyId = resolvedFulfillment,
+                paymentPolicyId = resolvedPayment,
+                returnPolicyId = resolvedReturn,
             ).takeIf {
                 it.fulfillmentPolicyId != null || it.paymentPolicyId != null || it.returnPolicyId != null
             }
@@ -238,6 +274,102 @@ class MarketplaceCrossListService(
                 status = "ERROR",
                 message = e.localizedMessage ?: "eBay API listing failed.",
             )
+        }
+    }
+
+    /**
+     * Queries eBay Sell Account API (`getFulfillmentPolicies`, `getPaymentPolicies`,
+     * `getReturnPolicies`) in parallel so sellers can view/copy their numeric policy IDs.
+     */
+    suspend fun fetchEbayBusinessPolicies(
+        marketplaceId: String = "EBAY_US",
+    ): Result<EbayBusinessPoliciesLookup> = withContext(Dispatchers.IO) {
+        if (!credentials.isEbayConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Set EBAY_OAUTH_TOKEN in AI Studio Secrets first to fetch eBay business policies.")
+            )
+        }
+        val bearer = "Bearer ${credentials.ebayToken}"
+        val errors = mutableListOf<String>()
+
+        coroutineScope {
+            val fulfillmentDeferred = async {
+                runCatching {
+                    ebayApi.getFulfillmentPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                        .fulfillmentPolicies
+                        .filter { it.fulfillmentPolicyId.isNotBlank() }
+                        .map {
+                            EbayBusinessPolicyEntry(
+                                id = it.fulfillmentPolicyId,
+                                name = it.name.ifBlank { "Fulfillment Policy" },
+                                isDefault = it.categoryTypes.any(EbayPolicyCategoryTypeDto::default),
+                            )
+                        }
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+            val paymentDeferred = async {
+                runCatching {
+                    ebayApi.getPaymentPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                        .paymentPolicies
+                        .filter { it.paymentPolicyId.isNotBlank() }
+                        .map {
+                            EbayBusinessPolicyEntry(
+                                id = it.paymentPolicyId,
+                                name = it.name.ifBlank { "Payment Policy" },
+                                isDefault = it.categoryTypes.any(EbayPolicyCategoryTypeDto::default),
+                            )
+                        }
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+            val returnDeferred = async {
+                runCatching {
+                    ebayApi.getReturnPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                        .returnPolicies
+                        .filter { it.returnPolicyId.isNotBlank() }
+                        .map {
+                            EbayBusinessPolicyEntry(
+                                id = it.returnPolicyId,
+                                name = it.name.ifBlank { "Return Policy" },
+                                isDefault = it.categoryTypes.any(EbayPolicyCategoryTypeDto::default),
+                            )
+                        }
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+
+            val fulfillmentRes = fulfillmentDeferred.await()
+            val paymentRes = paymentDeferred.await()
+            val returnRes = returnDeferred.await()
+
+            fulfillmentRes.exceptionOrNull()?.let { errors.add("Fulfillment: ${it.localizedMessage ?: "failed"}") }
+            paymentRes.exceptionOrNull()?.let { errors.add("Payment: ${it.localizedMessage ?: "failed"}") }
+            returnRes.exceptionOrNull()?.let { errors.add("Return: ${it.localizedMessage ?: "failed"}") }
+
+            if (errors.size == 3) {
+                Result.failure(IllegalStateException(errors.joinToString(" • ")))
+            } else {
+                Result.success(
+                    EbayBusinessPoliciesLookup(
+                        fulfillmentPolicies = fulfillmentRes.getOrDefault(emptyList()),
+                        paymentPolicies = paymentRes.getOrDefault(emptyList()),
+                        returnPolicies = returnRes.getOrDefault(emptyList()),
+                        partialError = errors.takeIf { it.isNotEmpty() }?.joinToString(" • "),
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun resolveDefaultPolicyId(
+        fetcher: suspend () -> List<Pair<String, Boolean>>,
+    ): String? {
+        return try {
+            val candidates = fetcher().filter { it.first.isNotBlank() }
+            candidates.firstOrNull { it.second }?.first ?: candidates.firstOrNull()?.first
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to auto-resolve eBay business policy ID", e)
+            null
         }
     }
 

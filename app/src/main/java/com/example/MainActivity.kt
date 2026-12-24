@@ -269,6 +269,7 @@ private fun AuthenticatedAppShell(
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val isBusyGlobalSync by viewModel.isBusyGlobalSync.collectAsStateWithLifecycle()
     val crossListingCardIds by viewModel.crossListingCardIds.collectAsStateWithLifecycle()
+    val ebayPoliciesState by viewModel.ebayPoliciesState.collectAsStateWithLifecycle()
     val batchState by batchViewModel.uiState.collectAsStateWithLifecycle()
 
     val sheetConfig by sheetViewModel.sheetConfig.collectAsStateWithLifecycle()
@@ -592,6 +593,8 @@ private fun AuthenticatedAppShell(
                                         onTogglePlatform = viewModel::toggleDraftPlatform,
                                         onSaveToSpreadsheet = viewModel::saveDraftToInventoryAndAutoCrossList,
                                         onResetDraft = viewModel::resetScanDraft,
+                                        onApplySlabCert = viewModel::applySlabCert,
+                                        onClearSlabCert = viewModel::clearSlabCert,
                                         onViewInSpreadsheet = {
                                             scanDraft.savedCardId?.let { viewModel.selectCard(it) }
                                             currentTab = MainTab.SPREADSHEET
@@ -618,6 +621,10 @@ private fun AuthenticatedAppShell(
                                             signOutUser(credentialManager, scope)
                                         },
                                         onCrossListAllInventory = viewModel::oneClickCrossListBatch,
+                                        ebayPoliciesState = ebayPoliciesState,
+                                        onFetchEbayPolicies = viewModel::fetchEbayBusinessPolicies,
+                                        onDismissEbayPolicies = viewModel::clearEbayBusinessPolicies,
+                                        onNotifyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                                     )
                                 }
                             }

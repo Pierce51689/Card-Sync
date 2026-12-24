@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +73,7 @@ import com.example.ai.AiAgentSkill
 import com.example.ai.AiPipelineMode
 import com.example.ai.AiProvider
 import com.example.ai.ProviderReply
+import com.example.export.CsvAndShareExporter
 import com.example.ui.theme.EmeraldGain
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.io.File
@@ -494,6 +496,47 @@ internal fun AgentMessageBubble(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+            }
+
+            if (message.groundingSources.isNotEmpty() || message.searchQueries.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                if (message.searchQueries.isNotEmpty()) {
+                    Text(
+                        text = "Searched: ${message.searchQueries.take(3).joinToString(" • ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (message.groundingSources.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        message.groundingSources.take(6).forEach { source ->
+                            AssistChip(
+                                onClick = { CsvAndShareExporter.openExternalUrl(context, source.uri) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = source.title.take(28),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             if (message.actions.isNotEmpty()) {
