@@ -50,10 +50,14 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 private const val CARD_ANALYSIS_PROMPT =
     "Inspect this trading card or sports card carefully. Identify the character or player name, " +
         "exact card set/edition, release year, card number, visual condition, whether it is TCG " +
-        "or Sports, and generate a short description strictly in this exact format: " +
+        "or Sports, a catchy marketplace listingTitle (max 80 chars), and generate a short " +
+        "description strictly in this exact format: " +
         "'Name of player or character, card set and year, condition' — for example: " +
         "'Pikachu 1999 Jungle edition in Mint condition'. " +
-        "Also return clean lowercase inventory tags for spreadsheet filtering."
+        "Also estimate the fair current market price in USD (estimatedPriceUsd) along with a " +
+        "realistic recent sales range (estimatedLowUsd and estimatedHighUsd) and confidence " +
+        "(High, Medium, or Low) based on the card identity and visible condition. " +
+        "Finally return clean lowercase inventory tags for spreadsheet filtering."
 
 class CardAiAnalyzer {
 
@@ -75,12 +79,35 @@ class CardAiAnalyzer {
             "formattedDescription" to Schema.string(
                 description = "Concise standardized description strictly matching the format: '<Player or Character> <Year> <Set> edition in <Condition> condition'. Example: 'Pikachu 1999 Jungle edition in Mint condition'",
             ),
+            "listingTitle" to Schema.string(
+                description = "Marketplace-ready listing title under 80 characters, e.g. '1999 Pokemon Jungle Pikachu #60/64 Mint'",
+            ),
+            "estimatedPriceUsd" to Schema.double(
+                description = "Best instant estimate of current fair market value in USD for this card and visible condition (e.g. 24.50). Use 0 if impossible to identify.",
+            ),
+            "estimatedLowUsd" to Schema.double(
+                description = "Typical low end of recent market value in USD (e.g. 18.00).",
+            ),
+            "estimatedHighUsd" to Schema.double(
+                description = "Typical high end of recent market value in USD (e.g. 32.00).",
+            ),
+            "priceConfidence" to Schema.enumeration(
+                values = listOf("High", "Medium", "Low"),
+                description = "Confidence level of the instant price estimate based on card legibility and market clarity.",
+            ),
             "tags" to Schema.array(
                 items = Schema.string(),
                 description = "5 to 8 concise lowercase inventory filter tags (game/sport, set, year, rarity, condition)",
             ),
         ),
-        optionalProperties = listOf("cardNumber"),
+        optionalProperties = listOf(
+            "cardNumber",
+            "listingTitle",
+            "estimatedPriceUsd",
+            "estimatedLowUsd",
+            "estimatedHighUsd",
+            "priceConfidence",
+        ),
     )
 
     private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
@@ -205,6 +232,39 @@ class CardAiAnalyzer {
             }
         }
 
+        val rawListingTitle = json.optString("listingTitle").trim()
+        val listingTitle = rawListingTitle.ifBlank {
+            buildString {
+                append(releaseYear)
+                append(" ")
+                append(sportOrGame)
+                append(" ")
+                append(cardSet)
+                append(" ")
+                append(characterOrPlayer)
+                if (cardNumber.isNotBlank()) append(" #$cardNumber")
+                append(" ")
+                append(condition.label)
+            }.trim().take(80)
+        }
+
+        val estCents = parseUsdToCents(json.optDouble("estimatedPriceUsd", 0.0))
+        val rawLow = parseUsdToCents(json.optDouble("estimatedLowUsd", 0.0))
+        val rawHigh = parseUsdToCents(json.optDouble("estimatedHighUsd", 0.0))
+        val lowCents = when {
+            rawLow > 0L && (rawHigh == 0L || rawLow <= rawHigh) -> rawLow
+            estCents > 0L -> (estCents * 0.85).toLong().coerceAtLeast(1L)
+            else -> 0L
+        }
+        val highCents = when {
+            rawHigh > 0L && rawHigh >= lowCents -> rawHigh
+            estCents > 0L -> (estCents * 1.15).toLong().coerceAtLeast(lowCents)
+            else -> 0L
+        }
+        val confidence = json.optString("priceConfidence").trim()
+            .takeIf { it in setOf("High", "Medium", "Low") }
+            ?: if (estCents > 0L) "Medium" else ""
+
         return AiCardAnalysis(
             characterOrPlayer = characterOrPlayer,
             cardSet = cardSet,
@@ -215,7 +275,17 @@ class CardAiAnalyzer {
             sportOrGame = sportOrGame,
             formattedDescription = formattedDescription,
             tags = tags,
+            estimatedPriceCents = estCents,
+            estimatedLowCents = lowCents,
+            estimatedHighCents = highCents,
+            priceConfidence = confidence,
+            listingTitle = listingTitle,
         )
+    }
+
+    private fun parseUsdToCents(value: Double): Long {
+        if (!value.isFinite() || value <= 0.0) return 0L
+        return Math.round(value * 100.0).coerceIn(1L, 1_000_000_000L)
     }
 
     private fun scaleForInlineUpload(source: Bitmap): Bitmap {

@@ -35,6 +35,8 @@ data class BatchCardItem(
     val thumbnailBase64: String = "",
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
     val cropPaddingFraction: Float = 0.08f,
     val stage: BatchItemStage = BatchItemStage.QUEUED,
     val isSelected: Boolean = false,

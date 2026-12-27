@@ -24,10 +24,13 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import com.example.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -89,6 +92,7 @@ fun CardDetailPane(
     isCrossListing: Boolean = false,
     onOneClickCrossListAll: () -> Unit = {},
     onTagClick: (String) -> Unit = {},
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (showBackButton) {
@@ -189,6 +193,17 @@ fun CardDetailPane(
                                         label = { Text(st.name, style = MaterialTheme.typography.labelMedium) },
                                     )
                                 }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenPhotoVault,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("detail_open_photo_vault_button"),
+                            ) {
+                                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.photo_vault_button), style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }

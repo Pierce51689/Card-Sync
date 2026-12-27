@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.CardAiAnalyzer
 import com.example.data.CardRepository
+import com.example.data.CardsWindow
+import com.example.data.CrossListingWriteEntry
 import com.example.model.AiCardAnalysis
 import com.example.model.CardCategory
 import com.example.model.CardCondition
@@ -21,13 +23,17 @@ import com.example.model.buildStandardDescription
 import com.example.network.EbayBusinessPoliciesLookup
 import com.example.network.MarketPriceService
 import com.example.network.MarketplaceCrossListService
+import com.example.util.SafeFileReader
 import com.example.vision.CardImageProcessor
 import com.example.vision.ParsedSlabCert
 import com.example.vision.ProcessedCardImage
 import com.example.vision.SlabCertParser
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +44,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -106,6 +113,10 @@ data class ScanDraftState(
     val marketStatusMessage: String? = null,
     val errorMessage: String? = null,
     val savedCardId: String? = null,
+    val estimatedLowCents: Long = 0L,
+    val estimatedHighCents: Long = 0L,
+    val priceConfidence: String = "",
+    val isSavingPhoto: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -127,14 +138,39 @@ class CardSyncViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
-    val cardsState: StateFlow<UiState<List<TradingCard>>> = repository.observeCards(currentUserId)
-        .map<List<TradingCard>, UiState<List<TradingCard>>> { UiState.Success(it) }
+    private val extraPagedCards = MutableStateFlow<List<TradingCard>>(emptyList())
+    private var nextCursor: DocumentSnapshot? = null
+    private var hasSeededCursor = false
+
+    private val _hasMoreCards = MutableStateFlow(false)
+    val hasMoreCards: StateFlow<Boolean> = _hasMoreCards.asStateFlow()
+
+    private val _isLoadingMoreCards = MutableStateFlow(false)
+    val isLoadingMoreCards: StateFlow<Boolean> = _isLoadingMoreCards.asStateFlow()
+
+    private val cardsWindowState: StateFlow<UiState<CardsWindow>> = repository.observeCardsWindow(currentUserId)
+        .onEach { window ->
+            if (!hasSeededCursor) {
+                nextCursor = window.lastSnapshot
+                _hasMoreCards.value = window.hasMore
+                hasSeededCursor = true
+            }
+        }
+        .map<CardsWindow, UiState<CardsWindow>> { UiState.Success(it) }
         .catch { error ->
             val fsErr = unwrapFirestoreError(error)
-            Log.w(TAG, "Error observing cards", fsErr)
+            Log.w(TAG, "Error observing cards window", fsErr)
             emit(UiState.Error(fsErr.message ?: "Failed to observe inventory"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
+
+    val cardsState: StateFlow<UiState<List<TradingCard>>> = combine(cardsWindowState, extraPagedCards) { windowState, extra ->
+        when (windowState) {
+            is UiState.Loading -> UiState.Loading
+            is UiState.Error -> UiState.Error(windowState.message)
+            is UiState.Success -> UiState.Success((windowState.data.cards + extra).distinctBy { it.id })
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
     val crossListingsState: StateFlow<UiState<List<CrossListingRecord>>> = repository.observeCrossListings(currentUserId)
         .map<List<CrossListingRecord>, UiState<List<CrossListingRecord>>> { UiState.Success(it) }
@@ -146,6 +182,21 @@ class CardSyncViewModel(
 
     private val _selectedCardId = MutableStateFlow<String?>(null)
     val selectedCardId: StateFlow<String?> = _selectedCardId.asStateFlow()
+
+    val selectedCardCrossListings: StateFlow<UiState<List<CrossListingRecord>>> = _selectedCardId
+        .flatMapLatest { cardId ->
+            if (cardId.isNullOrBlank()) {
+                flowOf(UiState.Success(emptyList()))
+            } else {
+                repository.observeCrossListingsForCard(currentUserId, cardId)
+                    .map<List<CrossListingRecord>, UiState<List<CrossListingRecord>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = unwrapFirestoreError(error)
+                        emit(UiState.Error(fsErr.message ?: "Failed to observe card cross-listings"))
+                    }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Success(emptyList()))
 
     val selectedCardPriceHistory: StateFlow<UiState<List<PriceSnapshot>>> = _selectedCardId
         .flatMapLatest { cardId ->
@@ -236,6 +287,35 @@ class CardSyncViewModel(
         _selectedCardId.value = cardId
     }
 
+    fun loadMoreCards() {
+        if (_isLoadingMoreCards.value || !_hasMoreCards.value) return
+        val cursor = nextCursor
+            ?: (cardsWindowState.value as? UiState.Success)?.data?.lastSnapshot
+            ?: run {
+                _hasMoreCards.value = false
+                return
+            }
+        viewModelScope.launch {
+            _isLoadingMoreCards.value = true
+            try {
+                repository.fetchMoreCards(currentUserId, cursor).fold(
+                    onSuccess = { page ->
+                        nextCursor = page.lastSnapshot ?: cursor
+                        _hasMoreCards.value = page.hasMore && page.lastSnapshot != null
+                        if (page.cards.isNotEmpty()) {
+                            extraPagedCards.update { existing -> (existing + page.cards).distinctBy { it.id } }
+                        }
+                    },
+                    onFailure = { err ->
+                        _bannerMessage.value = err.localizedMessage ?: "Failed to load more cards."
+                    },
+                )
+            } finally {
+                _isLoadingMoreCards.value = false
+            }
+        }
+    }
+
     // --- Filter & Spreadsheet Controls ---
     fun updateSearchQuery(query: String) {
         _filterState.update { it.copy(searchQuery = query) }
@@ -266,7 +346,7 @@ class CardSyncViewModel(
     }
 
     // --- Automatic Card Capture, Cropping, White Framing, AI Identification & Price Lookup ---
-    fun processUploadedCardPhoto(uri: Uri) {
+    fun processUploadedCardPhoto(uri: Uri, context: android.content.Context? = null) {
         viewModelScope.launch {
             _scanDraft.update {
                 it.copy(
@@ -280,8 +360,19 @@ class CardSyncViewModel(
                 )
             }
 
+            val durableUri = if (context != null && !uri.scheme.equals("file", ignoreCase = true)) {
+                withContext(Dispatchers.IO) {
+                    SafeFileReader.stageToCacheFileUri(context, uri, "single_intake")
+                } ?: uri
+            } else {
+                uri
+            }
+            if (durableUri != uri) {
+                _scanDraft.update { it.copy(sourceUri = durableUri) }
+            }
+
             val padding = _scanDraft.value.cropPaddingFraction
-            val imageResult = imageProcessor.processCardUri(uri, padding)
+            val imageResult = imageProcessor.processCardUri(durableUri, padding)
             imageResult.fold(
                 onSuccess = { processed ->
                     _scanDraft.update {
@@ -352,15 +443,47 @@ class CardSyncViewModel(
     }
 
     private fun applyAiAnalysisToDraft(analysis: AiCardAnalysis) {
-        val titleBuilder = buildString {
-            append(analysis.characterOrPlayer)
-            if (analysis.cardNumber.isNotBlank()) {
-                append(" ")
-                append(analysis.cardNumber)
+        val titleBuilder = analysis.listingTitle.trim().ifBlank {
+            buildString {
+                append(analysis.characterOrPlayer)
+                if (analysis.cardNumber.isNotBlank()) {
+                    append(" ")
+                    append(analysis.cardNumber)
+                }
             }
         }
         val skuAuto = "${analysis.sportOrGame.take(3).uppercase()}-${analysis.releaseYear}-${analysis.cardNumber.ifBlank { "01" }}"
             .replace(Regex("[^A-Z0-9\\-]"), "")
+        val aiEstCents = analysis.estimatedPriceCents
+        val aiValuation = if (aiEstCents > 0L) {
+            MarketValuationResult(
+                medianPriceCents = aiEstCents,
+                ebayMedianCents = 0L,
+                tcgPlayerMedianCents = 0L,
+                ebaySalesCents = emptyList(),
+                tcgPlayerSalesCents = emptyList(),
+                sourceLabel = "AI_ESTIMATE",
+                statusMessage = buildString {
+                    append("Instant AI estimate: ")
+                    append(com.example.model.formatUsdCents(aiEstCents))
+                    if (analysis.estimatedLowCents > 0L && analysis.estimatedHighCents > 0L) {
+                        append(" (")
+                        append(com.example.model.formatUsdCents(analysis.estimatedLowCents))
+                        append("–")
+                        append(com.example.model.formatUsdCents(analysis.estimatedHighCents))
+                        append(")")
+                    }
+                    if (analysis.priceConfidence.isNotBlank()) {
+                        append(" • ")
+                        append(analysis.priceConfidence)
+                        append(" confidence")
+                    }
+                },
+            )
+        } else null
+        val estDollars = if (aiEstCents > 0L) {
+            String.format(java.util.Locale.US, "%.2f", aiEstCents / 100.0)
+        } else ""
 
         _scanDraft.update { draft ->
             draft.copy(
@@ -378,7 +501,15 @@ class CardSyncViewModel(
                     SlabCertParser.mergeTags(analysis.tags.joinToString(", "), slab.suggestedTags)
                 } ?: analysis.tags.joinToString(", "),
                 sku = draft.sku.ifBlank { skuAuto },
+                computedValuation = aiValuation ?: draft.computedValuation,
+                askingPriceDollars = if (draft.askingPriceDollars.isBlank() && estDollars.isNotEmpty()) {
+                    estDollars
+                } else draft.askingPriceDollars,
+                estimatedLowCents = analysis.estimatedLowCents,
+                estimatedHighCents = analysis.estimatedHighCents,
+                priceConfidence = analysis.priceConfidence,
                 aiStatusMessage = "AI identified: ${analysis.formattedDescription}",
+                marketStatusMessage = aiValuation?.statusMessage ?: draft.marketStatusMessage,
             )
         }
     }
@@ -392,17 +523,19 @@ class CardSyncViewModel(
             _scanDraft.update {
                 it.copy(
                     isFetchingMarketPrice = true,
-                    marketStatusMessage = "Polling eBay & TCGPlayer sold listings...",
+                    marketStatusMessage = it.marketStatusMessage ?: "Polling eBay & TCGPlayer sold listings...",
                 )
             }
             priceService.fetchLiveValuation(query, draft.category, draft.sportOrGame).fold(
                 onSuccess = { valuation ->
                     val dollars = String.format(java.util.Locale.US, "%.2f", valuation.medianPriceCents / 100.0)
                     _scanDraft.update {
+                        val replaceAsk = it.askingPriceDollars.isBlank() ||
+                            it.computedValuation?.sourceLabel == "AI_ESTIMATE"
                         it.copy(
                             isFetchingMarketPrice = false,
                             computedValuation = valuation,
-                            askingPriceDollars = if (it.askingPriceDollars.isBlank()) dollars else it.askingPriceDollars,
+                            askingPriceDollars = if (replaceAsk) dollars else it.askingPriceDollars,
                             ebayCompsInput = valuation.ebaySalesCents.joinToString(", ") { c ->
                                 String.format(java.util.Locale.US, "%.2f", c / 100.0)
                             },
@@ -415,10 +548,15 @@ class CardSyncViewModel(
                 },
                 onFailure = { err ->
                     _scanDraft.update {
+                        val fallbackMsg = if (it.computedValuation?.sourceLabel == "AI_ESTIMATE") {
+                            it.computedValuation.statusMessage + " • Connect eBay/TCGPlayer keys for live comps."
+                        } else {
+                            err.localizedMessage
+                                ?: "Live API keys not configured. Enter recent sold prices below to compute the exact median."
+                        }
                         it.copy(
                             isFetchingMarketPrice = false,
-                            marketStatusMessage = err.localizedMessage
-                                ?: "Live API keys not configured. Enter recent sold prices below to compute the exact median.",
+                            marketStatusMessage = fallbackMsg,
                         )
                     }
                 }
@@ -510,7 +648,42 @@ class CardSyncViewModel(
         _scanDraft.value = ScanDraftState()
     }
 
-    fun saveDraftToInventoryAndAutoCrossList() {
+    fun saveDraftPhotoToDevice(context: android.content.Context) {
+        val localPath = _scanDraft.value.processedImage?.localPath.orEmpty()
+        if (localPath.isBlank()) {
+            _bannerMessage.value = "Snap or upload a card photo first."
+            return
+        }
+        val titleSlug = _scanDraft.value.characterOrPlayer
+            .ifBlank { "card" }
+            .replace(Regex("[^a-zA-Z0-9]+"), "_")
+            .trim('_')
+            .take(32)
+            .ifBlank { "card" }
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _scanDraft.update { it.copy(isSavingPhoto = true) }
+            val result = withContext(Dispatchers.IO) {
+                SafeFileReader.saveImageToDevicePhotos(
+                    context = appContext,
+                    sourceFile = java.io.File(localPath),
+                    displayName = "CardSync_${titleSlug}_${System.currentTimeMillis()}.png",
+                    mimeType = "image/png",
+                )
+            }
+            _scanDraft.update { it.copy(isSavingPhoto = false) }
+            result.fold(
+                onSuccess = {
+                    _bannerMessage.value = "Saved studio photo to Photos/CardSync"
+                },
+                onFailure = { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Could not save photo to device."
+                },
+            )
+        }
+    }
+
+    fun saveDraftToCollection() {
         val draft = _scanDraft.value
         val charName = draft.characterOrPlayer.trim()
         val setName = draft.cardSet.trim()
@@ -519,7 +692,39 @@ class CardSyncViewModel(
             _scanDraft.update { it.copy(errorMessage = "Please enter at least the player/character name and card set.") }
             return
         }
+        val card = buildCardFromDraft(draft, charName, setName, yearVal)
+        val valuation = draft.computedValuation
+        viewModelScope.launch {
+            _scanDraft.update { it.copy(isSaving = true, errorMessage = null) }
+            repository.addCard(card, valuation).fold(
+                onSuccess = { newCardId ->
+                    _scanDraft.update {
+                        it.copy(
+                            isSaving = false,
+                            savedCardId = newCardId,
+                            aiStatusMessage = "Saved \"${card.title}\" to your Collection.",
+                        )
+                    }
+                    _bannerMessage.value = "Added \"${card.title}\" to your Collection!"
+                },
+                onFailure = { err ->
+                    _scanDraft.update {
+                        it.copy(
+                            isSaving = false,
+                            errorMessage = err.localizedMessage ?: "Failed to save card to Collection.",
+                        )
+                    }
+                },
+            )
+        }
+    }
 
+    private fun buildCardFromDraft(
+        draft: ScanDraftState,
+        charName: String,
+        setName: String,
+        yearVal: Long,
+    ): TradingCard {
         val desc = draft.formattedDescription.trim().ifBlank {
             buildStandardDescription(charName, setName, yearVal.toInt(), draft.condition.label)
         }
@@ -529,7 +734,6 @@ class CardSyncViewModel(
             .filter { it.isNotBlank() }
             .distinct()
             .take(15)
-
         val valuation = draft.computedValuation
         val askingCents = parseDollarToCents(draft.askingPriceDollars)
             .takeIf { it > 0L }
@@ -538,8 +742,7 @@ class CardSyncViewModel(
         val medianCents = valuation?.medianPriceCents ?: askingCents
         val costCents = parseDollarToCents(draft.costBasisDollars)
 
-        val selectedList = draft.selectedPlatforms.toList()
-        val card = TradingCard(
+        return TradingCard(
             userId = currentUserId,
             title = title,
             characterOrPlayer = charName,
@@ -565,48 +768,67 @@ class CardSyncViewModel(
             listingStatus = ListingStatus.DRAFT.name,
             listingUrl = draft.listingUrl.trim(),
         )
+    }
+
+    fun saveDraftToInventoryAndAutoCrossList() {
+        val draft = _scanDraft.value
+        val charName = draft.characterOrPlayer.trim()
+        val setName = draft.cardSet.trim()
+        val yearVal = draft.releaseYear.toLongOrNull()?.coerceIn(1850L, 2100L) ?: 2024L
+        if (charName.isBlank() || setName.isBlank()) {
+            _scanDraft.update { it.copy(errorMessage = "Please enter at least the player/character name and card set.") }
+            return
+        }
+
+        val valuation = draft.computedValuation
+        val selectedList = draft.selectedPlatforms.toList()
+        val card = buildCardFromDraft(draft, charName, setName, yearVal)
+        val title = card.title
 
         viewModelScope.launch {
             _scanDraft.update { it.copy(isSaving = true, errorMessage = null) }
             repository.addCard(card, valuation).fold(
                 onSuccess = { newCardId ->
-                    var workingCard = card.copy(id = newCardId)
+                    val workingCard = card.copy(id = newCardId)
                     var syncedCount = 0
                     val directPlatforms = selectedList.mapNotNull { MarketplacePlatform.fromCode(it) }
                         .filter { it.supportsDirectApi }
                     val sharePlatforms = selectedList.mapNotNull { MarketplacePlatform.fromCode(it) }
                         .filter { !it.supportsDirectApi }
 
+                    val crossListEntries = mutableListOf<CrossListingWriteEntry>()
+
                     if (directPlatforms.isNotEmpty()) {
                         val outcomes = crossListService.crossListToAllDirectPlatforms(workingCard, directPlatforms)
                         for (outcome in outcomes) {
-                            repository.recordCrossListing(
-                                card = workingCard,
-                                platformCode = outcome.platform.code,
-                                status = outcome.status,
-                                externalListingId = outcome.externalListingId,
-                                externalUrl = outcome.externalUrl,
+                            crossListEntries.add(
+                                CrossListingWriteEntry(
+                                    platformCode = outcome.platform.code,
+                                    status = outcome.status,
+                                    externalListingId = outcome.externalListingId,
+                                    externalUrl = outcome.externalUrl,
+                                )
                             )
                             if (outcome.success) {
                                 syncedCount++
-                                workingCard = workingCard.copy(
-                                    listedPlatforms = (workingCard.listedPlatforms + outcome.platform.code).distinct(),
-                                    listingStatus = ListingStatus.ACTIVE.name,
-                                )
                             }
                         }
                     }
 
                     for (platform in sharePlatforms) {
-                        repository.recordCrossListing(
-                            card = workingCard,
-                            platformCode = platform.code,
-                            status = "EXPORTED",
-                            externalUrl = platform.webUrl,
+                        crossListEntries.add(
+                            CrossListingWriteEntry(
+                                platformCode = platform.code,
+                                status = "EXPORTED",
+                                externalUrl = platform.webUrl,
+                            )
                         )
-                        workingCard = workingCard.copy(
-                            listedPlatforms = (workingCard.listedPlatforms + platform.code).distinct(),
-                            listingStatus = ListingStatus.ACTIVE.name,
+                    }
+
+                    if (crossListEntries.isNotEmpty()) {
+                        repository.recordCrossListingsBatch(
+                            card = workingCard,
+                            entries = crossListEntries,
                         )
                     }
 
@@ -730,27 +952,23 @@ class CardSyncViewModel(
                 }
 
                 val outcomes = crossListService.crossListToAllDirectPlatforms(card, targetPlatforms)
-                var workingCard = card
                 var successCount = 0
                 var firstFailureMsg: String? = null
-
-                for (outcome in outcomes) {
-                    repository.recordCrossListing(
-                        card = workingCard,
+                val entries = outcomes.map { outcome ->
+                    if (outcome.success) {
+                        successCount++
+                    } else if (firstFailureMsg == null) {
+                        firstFailureMsg = "${outcome.platform.displayName}: ${outcome.message}"
+                    }
+                    CrossListingWriteEntry(
                         platformCode = outcome.platform.code,
                         status = outcome.status,
                         externalListingId = outcome.externalListingId,
                         externalUrl = outcome.externalUrl,
                     )
-                    if (outcome.success) {
-                        successCount++
-                        workingCard = workingCard.copy(
-                            listedPlatforms = (workingCard.listedPlatforms + outcome.platform.code).distinct(),
-                            listingStatus = ListingStatus.ACTIVE.name,
-                        )
-                    } else if (firstFailureMsg == null) {
-                        firstFailureMsg = "${outcome.platform.displayName}: ${outcome.message}"
-                    }
+                }
+                if (entries.isNotEmpty()) {
+                    repository.recordCrossListingsBatch(card = card, entries = entries)
                 }
 
                 _bannerMessage.value = when {
@@ -784,25 +1002,22 @@ class CardSyncViewModel(
                 try {
                     val targets = crossListService.eligibleDirectApiPlatforms(card)
                     val outcomes = crossListService.crossListToAllDirectPlatforms(card, targets)
-                    var workingCard = card
-                    for (outcome in outcomes) {
+                    val entries = outcomes.map { outcome ->
                         totalAttempted++
-                        repository.recordCrossListing(
-                            card = workingCard,
+                        if (outcome.success) {
+                            totalSucceeded++
+                        } else if (firstFailure == null) {
+                            firstFailure = "${outcome.platform.displayName}: ${outcome.message}"
+                        }
+                        CrossListingWriteEntry(
                             platformCode = outcome.platform.code,
                             status = outcome.status,
                             externalListingId = outcome.externalListingId,
                             externalUrl = outcome.externalUrl,
                         )
-                        if (outcome.success) {
-                            totalSucceeded++
-                            workingCard = workingCard.copy(
-                                listedPlatforms = (workingCard.listedPlatforms + outcome.platform.code).distinct(),
-                                listingStatus = ListingStatus.ACTIVE.name,
-                            )
-                        } else if (firstFailure == null) {
-                            firstFailure = "${outcome.platform.displayName}: ${outcome.message}"
-                        }
+                    }
+                    if (entries.isNotEmpty()) {
+                        repository.recordCrossListingsBatch(card = card, entries = entries)
                     }
                 } finally {
                     _crossListingCardIds.update { it - card.id }
@@ -831,6 +1046,7 @@ class CardSyncViewModel(
         viewModelScope.launch {
             repository.deleteCard(cardId).fold(
                 onSuccess = {
+                    extraPagedCards.update { existing -> existing.filterNot { it.id == cardId } }
                     if (_selectedCardId.value == cardId) _selectedCardId.value = null
                     _bannerMessage.value = "Removed card from inventory"
                 },
@@ -883,13 +1099,8 @@ class CardSyncViewModel(
                     val existingIds = ((cardsState.value as? UiState.Success)?.data ?: emptyList())
                         .mapNotNull { it.shopifyProductId.takeIf(String::isNotBlank) }
                         .toSet()
-                    var addedCount = 0
-                    for (card in imported) {
-                        if (card.shopifyProductId !in existingIds) {
-                            repository.addCard(card)
-                            addedCount++
-                        }
-                    }
+                    val toAdd = imported.filter { it.shopifyProductId !in existingIds }
+                    val addedCount = repository.addCardsBatch(toAdd).map { it.size }.getOrDefault(0)
                     _isBusyGlobalSync.value = false
                     _bannerMessage.value = "Imported $addedCount new card(s) from Shopify (${imported.size} fetched)."
                 },

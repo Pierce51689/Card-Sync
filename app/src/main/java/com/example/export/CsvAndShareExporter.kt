@@ -140,12 +140,13 @@ object CsvAndShareExporter {
     }
 
     fun parseRfc4180Csv(input: String): List<List<String>> {
+        val clean = input.removePrefix("\uFEFF")
+        val delimiter = detectCsvDelimiter(clean)
         val rows = mutableListOf<List<String>>()
         val currentRow = mutableListOf<String>()
         val field = StringBuilder()
         var inQuotes = false
         var i = 0
-        val clean = input.removePrefix("\uFEFF")
         val n = clean.length
         while (i < n) {
             val c = clean[i]
@@ -165,7 +166,7 @@ object CsvAndShareExporter {
             } else {
                 when (c) {
                     '"' -> { inQuotes = true; i++ }
-                    ',' -> { currentRow.add(field.toString()); field.setLength(0); i++ }
+                    delimiter -> { currentRow.add(field.toString()); field.setLength(0); i++ }
                     '\r' -> {
                         currentRow.add(field.toString()); field.setLength(0)
                         if (currentRow.any { it.isNotEmpty() }) rows.add(currentRow.toList())
@@ -187,6 +188,33 @@ object CsvAndShareExporter {
             if (currentRow.any { it.isNotEmpty() }) rows.add(currentRow.toList())
         }
         return rows
+    }
+
+    private fun detectCsvDelimiter(text: String): Char {
+        var commas = 0
+        var semis = 0
+        var tabs = 0
+        var inQuotes = false
+        for (ch in text) {
+            if (ch == '"') {
+                inQuotes = !inQuotes
+            } else if (!inQuotes) {
+                if (ch == '\n' || ch == '\r') {
+                    if (commas > 0 || semis > 0 || tabs > 0) break
+                } else {
+                    when (ch) {
+                        ',' -> commas++
+                        ';' -> semis++
+                        '\t' -> tabs++
+                    }
+                }
+            }
+        }
+        return when {
+            tabs > commas && tabs >= semis -> '\t'
+            semis > commas -> ';'
+            else -> ','
+        }
     }
 
     fun saveImportedCardImage(context: Context, imageBytes: ByteArray): Pair<String, String>? {
@@ -297,6 +325,46 @@ object CsvAndShareExporter {
             }
         }
         return Intent.createChooser(sendIntent, "Cross-list to ${platform.displayName}")
+    }
+
+    fun buildListingPackageShareIntent(
+        context: Context,
+        title: String,
+        priceCents: Long,
+        condition: String,
+        description: String,
+        tags: List<String>,
+        imageLocalPath: String,
+    ): Intent {
+        val cleanTitle = title.trim().ifBlank { "Trading Card" }
+        val listingText = buildString {
+            appendLine(cleanTitle)
+            if (priceCents > 0L) appendLine("Price: ${formatUsdCents(priceCents)}")
+            if (condition.isNotBlank()) appendLine("Condition: $condition")
+            if (description.isNotBlank()) appendLine(description)
+            val cleanTags = tags.map { it.trim().replace(" ", "") }.filter { it.isNotBlank() }
+            if (cleanTags.isNotEmpty()) {
+                appendLine(cleanTags.joinToString(" ") { "#$it" })
+            }
+        }.trim()
+
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("CardSync Listing", listingText))
+
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
+            putExtra(Intent.EXTRA_TEXT, listingText)
+            val imgFile = imageLocalPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+            if (imgFile != null) {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imgFile)
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else {
+                type = "text/plain"
+            }
+        }
+        return Intent.createChooser(sendIntent, "Export Card Listing & Photo")
     }
 
     fun buildOpenMarketplaceIntent(platform: MarketplacePlatform): Intent =

@@ -356,6 +356,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "label", "url", "platformHint", "trackedQuantity", "trackedPriceCents", "lastStatus", "createdAt", "updatedAt"]
+    },
+    "PhotoCloudAsset": {
+      "title": "PhotoCloudAsset",
+      "description": "Metadata for a card photo imported from or stored to Google Photos, Device Photos, iCloud Photos, or OneDrive Photos.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "provider": {
+          "type": "string",
+          "enum": ["GOOGLE_PHOTOS", "DEVICE_PHOTOS", "ICLOUD_PHOTOS", "ONEDRIVE_PHOTOS"],
+          "description": "Connected photo library provider."
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["IMPORTED", "UPLOADED", "BIDIRECTIONAL"],
+          "description": "Whether the photo was imported into CardSync or stored out to the provider."
+        },
+        "fileName": { "type": "string", "description": "Stored or imported image filename." },
+        "cardId": { "type": "string", "description": "Optional linked TradingCard ID." },
+        "cardTitle": { "type": "string", "description": "Optional linked card title for vault display." },
+        "remoteItemId": { "type": "string", "description": "Provider media item ID or MediaStore identifier." },
+        "remoteUrl": { "type": "string", "description": "Optional HTTP/HTTPS item URL in the cloud library." },
+        "albumName": { "type": "string", "description": "Album or folder name (e.g. CardSync Studio, Pictures/CardSync)." },
+        "localPath": { "type": "string", "description": "Optional device local studio file path." },
+        "mimeType": { "type": "string", "description": "MIME type (e.g. image/png, image/jpeg)." },
+        "width": { "type": "integer", "description": "Image pixel width." },
+        "height": { "type": "integer", "description": "Image pixel height." },
+        "sizeBytes": { "type": "integer", "description": "Encoded file size in bytes." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "provider", "direction", "fileName", "mimeType", "width", "height", "sizeBytes", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -382,6 +414,10 @@
     "/users/{userId}/linkedUrls/{linkId}": {
       "schema": { "$ref": "#/entities/LinkedInventoryUrl" },
       "description": "Linked external storefront and Google Sheets CSV inventory URLs."
+    },
+    "/users/{userId}/photoAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/PhotoCloudAsset" },
+      "description": "Metadata records for card photos synced with Google Photos, Device Photos, iCloud Photos, and OneDrive Photos."
     }
   }
 }

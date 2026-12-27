@@ -41,7 +41,7 @@ data class ImportedWorkbookData(
 
 private const val MAX_ZIP_ENTRIES = 300
 private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 16L * 1024L * 1024L
-private const val MAX_SINGLE_ENTRY_BYTES = 4L * 1024L * 1024L
+private const val MAX_SINGLE_ENTRY_BYTES = 8L * 1024L * 1024L
 private const val MAX_IMPORT_ROWS = 500
 private const val MAX_EMBEDDED_IMAGES = 150
 
@@ -130,23 +130,24 @@ object ExcelXlsxWorkbook {
                     if (totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
                         throw IllegalArgumentException("Spreadsheet file exceeds maximum uncompressed size (16 MB).")
                     }
-                    entries[name] = data
+                    entries[name.lowercase(Locale.US)] = data
                 }
                 zis.closeEntry()
             }
         }
 
-        val sharedStrings = entries["xl/sharedStrings.xml"]?.let(::parseSharedStrings).orEmpty()
+        val sharedStrings = entries["xl/sharedstrings.xml"]?.let(::parseSharedStrings).orEmpty()
         val sheetPaths = parseSheetPaths(entries["xl/workbook.xml"], entries["xl/_rels/workbook.xml.rels"])
         val inventoryEntryName = sheetPaths.entries
             .firstOrNull { it.key.equals("Inventory", ignoreCase = true) }?.value
             ?: sheetPaths.values.firstOrNull()
+            ?: entries.keys.filter { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }.sorted().firstOrNull()
             ?: "xl/worksheets/sheet1.xml"
 
-        val inventoryXml = entries[inventoryEntryName]
+        val inventoryXml = entries[inventoryEntryName.lowercase(Locale.US)]
             ?: throw IllegalArgumentException("No worksheet data found inside .xlsx archive.")
         val rawGrid = parseWorksheetCells(inventoryXml, sharedStrings)
-        val rowImages = extractDrawingImages(entries)
+        val rowImages = extractDrawingImages(entries, inventoryEntryName)
 
         val (cards, customCols) = mapRawGridToCards(
             grid = rawGrid,
@@ -156,13 +157,13 @@ object ExcelXlsxWorkbook {
 
         val variables = sheetPaths.entries
             .firstOrNull { it.key.equals("Variables", ignoreCase = true) }?.value
-            ?.let { entries[it] }
+            ?.let { entries[it.lowercase(Locale.US)] }
             ?.let { parseVariablesGrid(parseWorksheetCells(it, sharedStrings)) }
             .orEmpty()
 
         val linkedUrls = sheetPaths.entries
             .firstOrNull { it.key.equals("Linked URLs", ignoreCase = true) }?.value
-            ?.let { entries[it] }
+            ?.let { entries[it.lowercase(Locale.US)] }
             ?.let { parseLinkedUrlsGrid(parseWorksheetCells(it, sharedStrings), userId) }
             .orEmpty()
 
@@ -662,13 +663,16 @@ object ExcelXlsxWorkbook {
 
     // --- Safe XML Readers ---
 
-    private fun isRelevantXlsxEntry(name: String): Boolean =
-        name == "xl/workbook.xml" ||
-            name == "xl/_rels/workbook.xml.rels" ||
-            name == "xl/sharedStrings.xml" ||
-            name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") ||
-            name.startsWith("xl/drawings/") ||
-            name.startsWith("xl/media/")
+    private fun isRelevantXlsxEntry(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower == "xl/workbook.xml" ||
+            lower == "xl/_rels/workbook.xml.rels" ||
+            lower == "xl/sharedstrings.xml" ||
+            (lower.startsWith("xl/worksheets/") && lower.endsWith(".xml")) ||
+            (lower.startsWith("xl/worksheets/_rels/") && lower.endsWith(".rels")) ||
+            lower.startsWith("xl/drawings/") ||
+            lower.startsWith("xl/media/")
+    }
 
     private fun readBoundedBytes(zis: ZipInputStream, maxBytes: Long): ByteArray {
         val out = ByteArrayOutputStream()
@@ -676,7 +680,8 @@ object ExcelXlsxWorkbook {
         var total = 0L
         while (true) {
             val n = zis.read(buf)
-            if (n <= 0) break
+            if (n < 0) break
+            if (n == 0) continue
             total += n
             if (total > maxBytes) throw IllegalArgumentException("Spreadsheet entry exceeds size limit.")
             out.write(buf, 0, n)
@@ -702,24 +707,41 @@ object ExcelXlsxWorkbook {
         val parser = newSafeParser(xmlBytes)
         val out = mutableListOf<String>()
         var inSi = false
+        var inRPh = false
         var inT = false
         val sb = StringBuilder()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
-                    "si" -> { inSi = true; sb.setLength(0) }
-                    "t" -> if (inSi) inT = true
+                    "si" -> { inSi = true; inRPh = false; sb.setLength(0) }
+                    "rPh" -> if (inSi) inRPh = true
+                    "t" -> if (inSi && !inRPh) inT = true
                 }
-                XmlPullParser.TEXT -> if (inSi && inT) sb.append(parser.text.orEmpty())
+                XmlPullParser.TEXT -> if (inSi && !inRPh && inT) sb.append(parser.text.orEmpty())
                 XmlPullParser.END_TAG -> when (parser.name) {
                     "t" -> inT = false
-                    "si" -> { inSi = false; out.add(sb.toString()) }
+                    "rPh" -> inRPh = false
+                    "si" -> { inSi = false; inRPh = false; out.add(sb.toString()) }
                 }
             }
             event = parser.next()
         }
         return out
+    }
+
+    private fun resolveXlsxTarget(baseDir: String, rawTarget: String): String {
+        val cleaned = rawTarget.replace('\\', '/').trim()
+        val combined = if (cleaned.startsWith("/")) cleaned.trimStart('/') else "$baseDir$cleaned"
+        val parts = ArrayDeque<String>()
+        for (seg in combined.split('/')) {
+            when (seg) {
+                "", "." -> {}
+                ".." -> if (parts.isNotEmpty()) parts.removeLast()
+                else -> parts.addLast(seg)
+            }
+        }
+        return parts.joinToString("/").lowercase(Locale.US)
     }
 
     private fun parseSheetPaths(workbookXml: ByteArray?, relsXml: ByteArray?): LinkedHashMap<String, String> {
@@ -730,9 +752,9 @@ object ExcelXlsxWorkbook {
             while (ev != XmlPullParser.END_DOCUMENT) {
                 if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
                     val id = p.getAttributeValue(null, "Id").orEmpty()
-                    val target = p.getAttributeValue(null, "Target").orEmpty().trimStart('/')
+                    val target = p.getAttributeValue(null, "Target").orEmpty()
                     if (id.isNotBlank() && target.isNotBlank()) {
-                        relMap[id] = if (target.startsWith("xl/")) target else "xl/$target"
+                        relMap[id] = resolveXlsxTarget("xl/", target)
                     }
                 }
                 ev = p.next()
@@ -828,9 +850,35 @@ object ExcelXlsxWorkbook {
         return grid
     }
 
-    private fun extractDrawingImages(entries: Map<String, ByteArray>): Map<Int, ByteArray> {
-        val drawingXml = entries["xl/drawings/drawing1.xml"] ?: return emptyMap()
-        val relsXml = entries["xl/drawings/_rels/drawing1.xml.rels"] ?: return emptyMap()
+    private fun extractDrawingImages(
+        entries: Map<String, ByteArray>,
+        inventorySheetPath: String,
+    ): Map<Int, ByteArray> {
+        val sheetFile = inventorySheetPath.substringAfterLast('/')
+        val sheetRelsKey = "xl/worksheets/_rels/$sheetFile.rels".lowercase(Locale.US)
+        var drawingPath = "xl/drawings/drawing1.xml"
+        entries[sheetRelsKey]?.let { sheetRelsXml ->
+            runCatching {
+                val p = newSafeParser(sheetRelsXml)
+                var ev = p.eventType
+                while (ev != XmlPullParser.END_DOCUMENT) {
+                    if (ev == XmlPullParser.START_TAG && p.name == "Relationship") {
+                        val type = p.getAttributeValue(null, "Type").orEmpty()
+                        val target = p.getAttributeValue(null, "Target").orEmpty()
+                        if (type.endsWith("/drawing", ignoreCase = true) && target.isNotBlank()) {
+                            drawingPath = resolveXlsxTarget("xl/worksheets/", target)
+                            break
+                        }
+                    }
+                    ev = p.next()
+                }
+            }
+        }
+        val drawingXml = entries[drawingPath] ?: return emptyMap()
+        val drawingDir = drawingPath.substringBeforeLast('/', "")
+        val drawingFile = drawingPath.substringAfterLast('/')
+        val relsKey = if (drawingDir.isBlank()) "_rels/$drawingFile.rels" else "$drawingDir/_rels/$drawingFile.rels"
+        val relsXml = entries[relsKey] ?: return emptyMap()
         val relToMedia = HashMap<String, String>()
         runCatching {
             val rp = newSafeParser(relsXml)
@@ -838,9 +886,10 @@ object ExcelXlsxWorkbook {
             while (ev != XmlPullParser.END_DOCUMENT) {
                 if (ev == XmlPullParser.START_TAG && rp.name == "Relationship") {
                     val id = rp.getAttributeValue(null, "Id").orEmpty()
-                    val target = rp.getAttributeValue(null, "Target").orEmpty().removePrefix("../")
-                    if (id.isNotBlank() && target.startsWith("media/")) {
-                        relToMedia[id] = "xl/$target"
+                    val target = rp.getAttributeValue(null, "Target").orEmpty()
+                    if (id.isNotBlank() && target.isNotBlank()) {
+                        val base = if (drawingDir.isBlank()) "" else "$drawingDir/"
+                        relToMedia[id] = resolveXlsxTarget(base, target)
                     }
                 }
                 ev = rp.next()

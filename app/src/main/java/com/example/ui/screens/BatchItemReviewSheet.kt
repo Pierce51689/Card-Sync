@@ -59,6 +59,7 @@ import com.example.model.CardCategory
 import com.example.model.CardCondition
 import com.example.ui.components.CardWhiteStudioThumbnail
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.vision.CameraResolutionAnalytics
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -136,8 +137,19 @@ fun BatchItemReviewSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (item.outputWidth > 0 && item.outputHeight > 0) {
+                        val sourceMp = CameraResolutionAnalytics.computeMegapixels(item.sourceWidth, item.sourceHeight)
+                        val resLabel = if (sourceMp >= 0.95) {
+                            stringResource(
+                                R.string.batch_editor_resolution_with_source,
+                                item.outputWidth,
+                                item.outputHeight,
+                                CameraResolutionAnalytics.formatMegapixels(item.sourceWidth, item.sourceHeight),
+                            )
+                        } else {
+                            stringResource(R.string.batch_editor_resolution, item.outputWidth, item.outputHeight)
+                        }
                         Text(
-                            text = stringResource(R.string.batch_editor_resolution, item.outputWidth, item.outputHeight),
+                            text = resLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

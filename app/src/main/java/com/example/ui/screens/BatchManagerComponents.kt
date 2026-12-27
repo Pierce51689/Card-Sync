@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
@@ -97,6 +98,7 @@ fun BatchCaptureDock(
     onToggleRapidSnap: (Boolean) -> Unit,
     onRetryAllFailed: () -> Unit,
     onPollPrices: () -> Unit,
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -139,6 +141,19 @@ fun BatchCaptureDock(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.batch_action_upload_photos), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            OutlinedButton(
+                onClick = onOpenPhotoVault,
+                enabled = !state.isPublishing,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("batch_open_photo_vault_button"),
+            ) {
+                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.photo_vault_button), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
             Row(
@@ -265,6 +280,7 @@ fun BatchCaptureDock(
 fun BatchEmptyDropzone(
     onSnapBatch: () -> Unit,
     onUploadMultiple: () -> Unit,
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
@@ -358,6 +374,19 @@ fun BatchEmptyDropzone(
                 Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.batch_action_snap))
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenPhotoVault,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("batch_empty_photo_vault_button"),
+            ) {
+                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.photo_vault_button))
             }
         }
     }

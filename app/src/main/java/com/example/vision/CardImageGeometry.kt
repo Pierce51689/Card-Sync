@@ -34,10 +34,10 @@ object CardImageGeometry {
     const val STUDIO_ASPECT_WIDTH = 20
     const val STUDIO_ASPECT_HEIGHT = 27
     const val MIN_STUDIO_LONG_EDGE = 1600
-    const val DEFAULT_SINGLE_MAX_LONG_EDGE = 3600
-    const val DEFAULT_BATCH_MAX_LONG_EDGE = 3200
+    const val DEFAULT_SINGLE_MAX_LONG_EDGE = 4000
+    const val DEFAULT_BATCH_MAX_LONG_EDGE = 4000
     const val LOW_RAM_MAX_LONG_EDGE = 2400
-    const val DEFAULT_MAX_DECODED_PIXELS = 20_000_000L
+    const val DEFAULT_MAX_DECODED_PIXELS = 25_000_000L
     const val LOW_RAM_MAX_DECODED_PIXELS = 10_000_000L
 
     /**

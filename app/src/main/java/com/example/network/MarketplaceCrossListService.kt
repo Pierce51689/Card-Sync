@@ -158,18 +158,12 @@ class MarketplaceCrossListService(
                 message = "Set EBAY_OAUTH_TOKEN in AI Studio Secrets for 1-click eBay Inventory API cross-listing.",
             )
         }
-        val missingEbayListingConfig = buildList {
-            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayLocationKey)) add("EBAY_MERCHANT_LOCATION_KEY")
-            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayFulfillmentPolicyId)) add("EBAY_FULFILLMENT_POLICY_ID")
-            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayPaymentPolicyId)) add("EBAY_PAYMENT_POLICY_ID")
-            if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayReturnPolicyId)) add("EBAY_RETURN_POLICY_ID")
-        }
-        if (missingEbayListingConfig.isNotEmpty()) {
+        if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayLocationKey)) {
             return CrossListOutcome(
                 platform = MarketplacePlatform.EBAY,
                 success = false,
                 status = "ERROR",
-                message = "Set ${missingEbayListingConfig.joinToString(", ")} in AI Studio Secrets before publishing an eBay offer.",
+                message = "Set EBAY_MERCHANT_LOCATION_KEY in AI Studio Secrets before publishing an eBay offer.",
             )
         }
         return try {
@@ -231,13 +225,26 @@ class MarketplaceCrossListService(
                     .map { it.returnPolicyId to it.categoryTypes.any(EbayPolicyCategoryTypeDto::default) }
             }
 
+            val missingPolicies = buildList {
+                if (resolvedFulfillment.isNullOrBlank()) add("EBAY_FULFILLMENT_POLICY_ID")
+                if (resolvedPayment.isNullOrBlank()) add("EBAY_PAYMENT_POLICY_ID")
+                if (resolvedReturn.isNullOrBlank()) add("EBAY_RETURN_POLICY_ID")
+            }
+            if (missingPolicies.isNotEmpty()) {
+                return CrossListOutcome(
+                    platform = MarketplacePlatform.EBAY,
+                    success = false,
+                    status = "ERROR",
+                    message = "Missing eBay business policy IDs (${missingPolicies.joinToString(", ")}). " +
+                        "Set default Business Policies in eBay Seller Hub or add them in AI Studio Secrets.",
+                )
+            }
+
             val policies = EbayListingPoliciesDto(
                 fulfillmentPolicyId = resolvedFulfillment,
                 paymentPolicyId = resolvedPayment,
                 returnPolicyId = resolvedReturn,
-            ).takeIf {
-                it.fulfillmentPolicyId != null || it.paymentPolicyId != null || it.returnPolicyId != null
-            }
+            )
 
             val offer = ebayApi.createOffer(
                 bearerAuth = bearer,

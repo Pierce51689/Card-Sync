@@ -106,6 +106,7 @@ data class ExposureUiState(
 @Composable
 internal fun CardAlignmentGuideOverlay(
     statusHint: String,
+    previewAspectRatio: Float? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrimColor = ObsidianBg.copy(alpha = 0.52f)
@@ -115,9 +116,25 @@ internal fun CardAlignmentGuideOverlay(
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (size.width <= 0f || size.height <= 0f) return@Canvas
+            val targetPreviewAspect = previewAspectRatio?.takeIf { it > 0.2f }
+            val viewportW: Float
+            val viewportH: Float
+            if (targetPreviewAspect != null) {
+                if (size.width / size.height > targetPreviewAspect) {
+                    viewportH = size.height
+                    viewportW = size.height * targetPreviewAspect
+                } else {
+                    viewportW = size.width
+                    viewportH = size.width / targetPreviewAspect
+                }
+            } else {
+                viewportW = size.width
+                viewportH = size.height
+            }
+
             val cardAspect = 5f / 7f
-            val maxW = size.width * 0.78f
-            val maxH = size.height * 0.78f
+            val maxW = viewportW * 0.80f
+            val maxH = viewportH * 0.80f
             val frameW: Float
             val frameH: Float
             if (maxW / maxH > cardAspect) {

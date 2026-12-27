@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Policy
@@ -58,6 +59,7 @@ import com.example.R
 import com.example.export.CsvAndShareExporter
 import com.example.model.CrossListingRecord
 import com.example.model.MarketplacePlatform
+import com.example.model.PhotoCloudProvider
 import com.example.model.TradingCard
 import com.example.model.UserProfile
 import com.example.network.ApiCredentialsConfig
@@ -85,6 +87,7 @@ fun PlatformsScreen(
     onFetchEbayPolicies: () -> Unit = {},
     onDismissEbayPolicies: () -> Unit = {},
     onNotifyMessage: (String) -> Unit = {},
+    onOpenPhotoVault: (PhotoCloudProvider) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -239,6 +242,16 @@ fun PlatformsScreen(
                             ApiStatusLine("TCGPlayer Store Inventory API", ApiCredentialsConfig.isTcgPlayerConfigured())
                             ApiStatusLine("Mercari Direct Listing API", ApiCredentialsConfig.isMercariConfigured())
                             ApiStatusLine("Facebook Marketplace Catalog API", ApiCredentialsConfig.isFacebookMarketplaceConfigured())
+                            ApiStatusLine(
+                                label = "Google Photos Library API",
+                                connected = ApiCredentialsConfig.isGooglePhotosConfigured(),
+                                fallbackText = "Authorize in Sync",
+                            )
+                            ApiStatusLine(
+                                label = "OneDrive Photos (Microsoft Graph)",
+                                connected = ApiCredentialsConfig.isOnedriveConfigured(),
+                                fallbackText = "Token / Files",
+                            )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = stringResource(R.string.ebay_policy_help_note),
@@ -301,7 +314,7 @@ fun PlatformsScreen(
                                     Text(stringResource(R.string.quick_link_fb_marketplace), maxLines = 1)
                                 }
                                 OutlinedButton(
-                                    onClick = { CsvAndShareExporter.openExternalUrl(context, "https://claude.com/cardsync") },
+                                    onClick = { CsvAndShareExporter.openExternalUrl(context, "https://claude.ai") },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
@@ -317,7 +330,7 @@ fun PlatformsScreen(
                                     Text(stringResource(R.string.quick_link_claude), maxLines = 1)
                                 }
                                 OutlinedButton(
-                                    onClick = { CsvAndShareExporter.openExternalUrl(context, "https://grok.com/cardsync") },
+                                    onClick = { CsvAndShareExporter.openExternalUrl(context, "https://grok.com") },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     modifier = Modifier
@@ -332,6 +345,47 @@ fun PlatformsScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.quick_link_grok), maxLines = 1)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cloud & Device Photos Hub (Google Photos, Device Photos, iCloud, OneDrive)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = CobaltPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.photo_vault_title), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = stringResource(R.string.photo_vault_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhotoCloudProvider.entries.forEach { provider ->
+                            OutlinedButton(
+                                onClick = { onOpenPhotoVault(provider) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("platforms_open_photo_${provider.code.lowercase()}"),
+                            ) {
+                                Text(provider.displayName)
                             }
                         }
                     }
@@ -401,8 +455,8 @@ fun PlatformsScreen(
                         }
                         IconButton(
                             onClick = {
-                                runCatching {
-                                    context.startActivity(CsvAndShareExporter.buildOpenMarketplaceIntent(platform))
+                                if (!CsvAndShareExporter.openExternalUrl(context, platform.webUrl)) {
+                                    onNotifyMessage("No browser available to open ${platform.displayName}.")
                                 }
                             }
                         ) {

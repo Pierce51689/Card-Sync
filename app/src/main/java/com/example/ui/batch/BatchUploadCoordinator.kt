@@ -2,6 +2,7 @@ package com.example.ui.batch
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CrossListingWriteEntry
 import com.example.model.AiCardAnalysis
 import com.example.model.BatchCardItem
 import com.example.model.BatchFilter
@@ -162,6 +163,8 @@ class BatchUploadCoordinator(
                             thumbnailBase64 = staged.thumbnailBase64,
                             outputWidth = staged.outputWidth,
                             outputHeight = staged.outputHeight,
+                            sourceWidth = staged.sourceWidth,
+                            sourceHeight = staged.sourceHeight,
                             stage = previousStage,
                         )
                     }
@@ -496,6 +499,8 @@ class BatchUploadCoordinator(
                         thumbnailBase64 = thumbBase64,
                         outputWidth = staged.outputWidth,
                         outputHeight = staged.outputHeight,
+                        sourceWidth = staged.sourceWidth,
+                        sourceHeight = staged.sourceHeight,
                     )
                 }
             }
@@ -668,7 +673,7 @@ class BatchUploadCoordinator(
             return SinglePublishStats(saved = false)
         }
 
-        var workingCard = card.copy(id = newCardId)
+        val workingCard = card.copy(id = newCardId)
         val isSports = item.category == CardCategory.SPORTS
         val eligiblePlatforms = chosenPlatforms.filter {
             if (isSports) it.supportsSports else it.supportsTcg
@@ -678,23 +683,21 @@ class BatchUploadCoordinator(
 
         val synced = mutableListOf<String>()
         var failedDirect = 0
+        val crossListEntries = mutableListOf<CrossListingWriteEntry>()
 
         if (directPlatforms.isNotEmpty()) {
             val outcomes = inventoryGateway.crossListDirect(workingCard, directPlatforms)
             for (outcome in outcomes) {
-                inventoryGateway.recordCrossListing(
-                    card = workingCard,
-                    platformCode = outcome.platform.code,
-                    status = outcome.status,
-                    externalListingId = outcome.externalListingId,
-                    externalUrl = outcome.externalUrl,
+                crossListEntries.add(
+                    CrossListingWriteEntry(
+                        platformCode = outcome.platform.code,
+                        status = outcome.status,
+                        externalListingId = outcome.externalListingId,
+                        externalUrl = outcome.externalUrl,
+                    )
                 )
                 if (outcome.success) {
                     synced.add(outcome.platform.code)
-                    workingCard = workingCard.copy(
-                        listedPlatforms = (workingCard.listedPlatforms + outcome.platform.code).distinct(),
-                        listingStatus = ListingStatus.ACTIVE.name,
-                    )
                 } else {
                     failedDirect++
                 }
@@ -702,15 +705,19 @@ class BatchUploadCoordinator(
         }
 
         for (platform in sharePlatforms) {
-            inventoryGateway.recordCrossListing(
-                card = workingCard,
-                platformCode = platform.code,
-                status = "EXPORTED",
-                externalUrl = platform.webUrl,
+            crossListEntries.add(
+                CrossListingWriteEntry(
+                    platformCode = platform.code,
+                    status = "EXPORTED",
+                    externalUrl = platform.webUrl,
+                )
             )
-            workingCard = workingCard.copy(
-                listedPlatforms = (workingCard.listedPlatforms + platform.code).distinct(),
-                listingStatus = ListingStatus.ACTIVE.name,
+        }
+
+        if (crossListEntries.isNotEmpty()) {
+            inventoryGateway.recordCrossListingsBatch(
+                card = workingCard,
+                entries = crossListEntries,
             )
         }
 

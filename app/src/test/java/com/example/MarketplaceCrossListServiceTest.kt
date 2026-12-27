@@ -4,11 +4,19 @@ import com.example.model.CardCategory
 import com.example.model.CardCondition
 import com.example.model.MarketplacePlatform
 import com.example.model.TradingCard
+import com.example.network.ApiCredentialsConfig
 import com.example.network.EbayApiService
 import com.example.network.EbayCreateOfferRequest
 import com.example.network.EbayCreateOfferResponse
+import com.example.network.EbayFulfillmentPoliciesResponse
+import com.example.network.EbayFulfillmentPolicyDto
 import com.example.network.EbayInventoryItemRequest
+import com.example.network.EbayPaymentPoliciesResponse
+import com.example.network.EbayPaymentPolicyDto
+import com.example.network.EbayPolicyCategoryTypeDto
 import com.example.network.EbayPublishOfferResponse
+import com.example.network.EbayReturnPoliciesResponse
+import com.example.network.EbayReturnPolicyDto
 import com.example.network.EbaySalesSearchResponse
 import com.example.network.EbaySearchResponse
 import com.example.network.FacebookCatalogProductRequest
@@ -103,6 +111,45 @@ class MarketplaceCrossListServiceTest {
             lastPublishedOfferId = offerId
             return EbayPublishOfferResponse(listingId = "ebay-item-888")
         }
+
+        override suspend fun getFulfillmentPolicies(
+            bearerAuth: String,
+            marketplaceId: String,
+        ) = EbayFulfillmentPoliciesResponse(
+            fulfillmentPolicies = listOf(
+                EbayFulfillmentPolicyDto(
+                    fulfillmentPolicyId = "ful-default-1",
+                    name = "Standard Shipping",
+                    categoryTypes = listOf(EbayPolicyCategoryTypeDto(name = "ALL_EXCLUDING_MOTORS_VEHICLES", default = true)),
+                )
+            )
+        )
+
+        override suspend fun getPaymentPolicies(
+            bearerAuth: String,
+            marketplaceId: String,
+        ) = EbayPaymentPoliciesResponse(
+            paymentPolicies = listOf(
+                EbayPaymentPolicyDto(
+                    paymentPolicyId = "pay-default-1",
+                    name = "Managed Payments",
+                    categoryTypes = listOf(EbayPolicyCategoryTypeDto(name = "ALL_EXCLUDING_MOTORS_VEHICLES", default = true)),
+                )
+            )
+        )
+
+        override suspend fun getReturnPolicies(
+            bearerAuth: String,
+            marketplaceId: String,
+        ) = EbayReturnPoliciesResponse(
+            returnPolicies = listOf(
+                EbayReturnPolicyDto(
+                    returnPolicyId = "ret-default-1",
+                    name = "30-Day Returns",
+                    categoryTypes = listOf(EbayPolicyCategoryTypeDto(name = "ALL_EXCLUDING_MOTORS_VEHICLES", default = true)),
+                )
+            )
+        )
     }
 
     private class FakeTcgPlayerApi(
@@ -353,5 +400,55 @@ class MarketplaceCrossListServiceTest {
         assertEquals(null, tcgApi.lastUpdatedSkuId)
         assertEquals(null, mercariApi.lastRequest)
         assertEquals(null, facebookApi.lastRequest)
+    }
+
+    @Test
+    fun `ebay auto-resolves default fulfillment payment and return policies when secret placeholders are used`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, FakeTcgPlayerApi()),
+            ebayApi = ebayApi,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(
+                ebayLocationKey = "loc-us-1",
+                ebayFulfillmentPolicyId = "YOUR_EBAY_FULFILLMENT_POLICY_ID",
+                ebayPaymentPolicyId = "",
+                ebayReturnPolicyId = "YOUR_EBAY_RETURN_POLICY_ID",
+            ),
+        )
+
+        val outcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.EBAY)
+        assertTrue(outcome.success)
+        assertEquals("SYNCED", outcome.status)
+        assertEquals("ful-default-1", ebayApi.lastOfferReq?.listingPolicies?.fulfillmentPolicyId)
+        assertEquals("pay-default-1", ebayApi.lastOfferReq?.listingPolicies?.paymentPolicyId)
+        assertEquals("ret-default-1", ebayApi.lastOfferReq?.listingPolicies?.returnPolicyId)
+    }
+
+    @Test
+    fun `api credentials config rejects template and ellipsis placeholders`() {
+        val placeholders = listOf(
+            "",
+            "   ",
+            "YOUR_EBAY_OAUTH_TOKEN",
+            "your-custom-location-key",
+            "your-fulfillment-policy-id",
+            "your-payment-policy-id",
+            "your-return-policy-id",
+            "your-existing-tcgplayer-seller-or-store-key",
+            "sk-...",
+            "sk-ant-...",
+            "xai-...",
+            "<paste-key-here>",
+        )
+        placeholders.forEach { raw ->
+            assertFalse("Expected placeholder '$raw' to be rejected", ApiCredentialsConfig.isConfiguredValue(raw))
+        }
+
+        assertTrue(ApiCredentialsConfig.isConfiguredValue("v^1.1#i^1#r^1#I^3#p^3#f^0#t^H4sI"))
+        assertTrue(ApiCredentialsConfig.isConfiguredValue("sk-proj-abc123xyz"))
+        assertTrue(ApiCredentialsConfig.isConfiguredValue("warehouse-us-east-1"))
     }
 }

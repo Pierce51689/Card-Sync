@@ -29,30 +29,22 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isHttpUrlOrEmpty(urlVal, maxLen) {
+      return urlVal is string &&
+             urlVal.size() <= maxLen &&
+             (urlVal == '' || urlVal.matches('^https?://.+'));
+    }
+
     function isValidStringList(listVal, maxLen) {
       return listVal is list &&
              listVal.size() <= maxLen &&
-             (listVal.size() < 1 || listVal[0] is string) &&
-             (listVal.size() < 2 || listVal[1] is string) &&
-             (listVal.size() < 3 || listVal[2] is string) &&
-             (listVal.size() < 4 || listVal[3] is string) &&
-             (listVal.size() < 5 || listVal[4] is string) &&
-             (listVal.size() < 6 || listVal[5] is string) &&
-             (listVal.size() < 7 || listVal[6] is string) &&
-             (listVal.size() < 8 || listVal[7] is string);
+             (listVal.size() == 0 || (listVal[0] is string && listVal[listVal.size() - 1] is string));
     }
 
     function isValidIntList(listVal, maxLen) {
       return listVal is list &&
              listVal.size() <= maxLen &&
-             (listVal.size() < 1 || listVal[0] is int) &&
-             (listVal.size() < 2 || listVal[1] is int) &&
-             (listVal.size() < 3 || listVal[2] is int) &&
-             (listVal.size() < 4 || listVal[3] is int) &&
-             (listVal.size() < 5 || listVal[4] is int) &&
-             (listVal.size() < 6 || listVal[5] is int) &&
-             (listVal.size() < 7 || listVal[6] is int) &&
-             (listVal.size() < 8 || listVal[7] is int);
+             (listVal.size() == 0 || (listVal[0] is int && listVal[listVal.size() - 1] is int));
     }
 
     // --- Validation Blueprints ---
@@ -94,7 +86,7 @@ service cloud.firestore {
              (!('recentHistoryCents' in data) || isValidIntList(data.recentHistoryCents, 30)) &&
              (!('recentHistoryDates' in data) || isValidStringList(data.recentHistoryDates, 30)) &&
              data.listingStatus in ['DRAFT', 'ACTIVE', 'SOLD'] &&
-             (!('listingUrl' in data) || (data.listingUrl is string && data.listingUrl.size() <= 600 && (data.listingUrl == '' || data.listingUrl.matches('^https?://.+')))) &&
+             (!('listingUrl' in data) || isHttpUrlOrEmpty(data.listingUrl, 600)) &&
              (!('cellFormulas' in data) || (data.cellFormulas is map && data.cellFormulas.size() <= 30)) &&
              (!('customCells' in data) || (data.customCells is map && data.customCells.size() <= 30)) &&
              (!('lastPriceSyncAt' in data) || (data.lastPriceSyncAt is timestamp && data.lastPriceSyncAt <= request.time)) &&
@@ -121,7 +113,7 @@ service cloud.firestore {
              data.cardTitle is string && data.cardTitle.size() >= 1 && data.cardTitle.size() <= 160 &&
              data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40 &&
              (!('externalListingId' in data) || (data.externalListingId is string && data.externalListingId.size() <= 160)) &&
-             (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 500)) &&
+             (!('externalUrl' in data) || isHttpUrlOrEmpty(data.externalUrl, 500)) &&
              data.listedPriceCents is int && data.listedPriceCents >= 0 && data.listedPriceCents <= 1000000000 &&
              data.status in ['LISTED', 'EXPORTED', 'SYNCED', 'ERROR'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -152,10 +144,30 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPhotoAsset(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.provider in ['GOOGLE_PHOTOS', 'DEVICE_PHOTOS', 'ICLOUD_PHOTOS', 'ONEDRIVE_PHOTOS'] &&
+             data.direction in ['IMPORTED', 'UPLOADED', 'BIDIRECTIONAL'] &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+             (!('cardId' in data) || (data.cardId is string && data.cardId.size() <= 128)) &&
+             (!('cardTitle' in data) || (data.cardTitle is string && data.cardTitle.size() <= 160)) &&
+             (!('remoteItemId' in data) || (data.remoteItemId is string && data.remoteItemId.size() <= 240)) &&
+             (!('remoteUrl' in data) || isHttpUrlOrEmpty(data.remoteUrl, 1200)) &&
+             (!('albumName' in data) || (data.albumName is string && data.albumName.size() <= 120)) &&
+             (!('localPath' in data) || (data.localPath is string && data.localPath.size() <= 500)) &&
+             data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 60 &&
+             data.width is int && data.width >= 0 && data.width <= 30000 &&
+             data.height is int && data.height >= 0 && data.height <= 30000 &&
+             data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 200000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if isOwner(userId) && isValidId(userId);
+      // Never allow listing the top-level /users collection
+      allow list: if false;
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -176,7 +188,7 @@ service cloud.firestore {
       // Trading & Sports Card Inventory
       match /cards/{cardId} {
         allow get: if isOwner(userId) && isValidId(cardId);
-        allow list: if isOwner(userId) && isValidId(userId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(cardId) &&
@@ -221,7 +233,7 @@ service cloud.firestore {
         // Daily Historical Price Snapshots
         match /priceHistory/{snapshotId} {
           allow get: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
-          allow list: if isOwner(userId) && isValidId(userId) && isValidId(cardId);
+          allow list: if isOwner(userId) && isValidId(cardId);
 
           allow create: if isOwner(userId) &&
                            isValidId(cardId) &&
@@ -238,7 +250,8 @@ service cloud.firestore {
                              'ebayMedianCents', 'tcgPlayerMedianCents',
                              'ebaySalesCents', 'tcgPlayerSalesCents', 'sourceLabel', 'createdAt'
                            ]) &&
-                           isValidPriceSnapshot(incoming());
+                           isValidPriceSnapshot(incoming()) &&
+                           existsAfter(/databases/$(database)/documents/users/$(userId)/cards/$(cardId));
 
           allow update: if isOwner(userId) &&
                            isValidId(cardId) &&
@@ -259,7 +272,7 @@ service cloud.firestore {
       // Cross-Listing Records
       match /crossListings/{listingId} {
         allow get: if isOwner(userId) && isValidId(listingId);
-        allow list: if isOwner(userId) && isValidId(userId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(listingId) &&
@@ -279,6 +292,7 @@ service cloud.firestore {
                          isValidId(listingId) &&
                          incoming().userId == existing().userId &&
                          incoming().cardId == existing().cardId &&
+                         incoming().platform == existing().platform &&
                          incoming().createdAt == existing().createdAt &&
                          isValidCrossListing(incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
@@ -292,7 +306,7 @@ service cloud.firestore {
       // Spreadsheet Workspace Config (custom columns & named variables)
       match /sheetConfig/{configId} {
         allow get: if isOwner(userId) && isValidId(configId);
-        allow list: if isOwner(userId) && isValidId(userId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(configId) &&
@@ -314,7 +328,7 @@ service cloud.firestore {
       // Linked External Storefront & Google Sheets URLs
       match /linkedUrls/{linkId} {
         allow get: if isOwner(userId) && isValidId(linkId);
-        allow list: if isOwner(userId) && isValidId(userId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
                          isValidId(linkId) &&
@@ -344,6 +358,42 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(linkId);
+      }
+
+      // Multi-Provider Cloud & Device Photo Vault Metadata (Google Photos, Device Photos, iCloud Photos, OneDrive Photos)
+      match /photoAssets/{assetId} {
+        allow get: if isOwner(userId) && isValidId(assetId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(assetId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'provider', 'direction', 'fileName',
+                           'mimeType', 'width', 'height', 'sizeBytes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'provider', 'direction', 'fileName',
+                           'cardId', 'cardTitle', 'remoteItemId', 'remoteUrl',
+                           'albumName', 'localPath', 'mimeType', 'width',
+                           'height', 'sizeBytes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPhotoAsset(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(assetId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().provider == existing().provider &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidPhotoAsset(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'direction', 'fileName', 'cardId', 'cardTitle',
+                           'remoteItemId', 'remoteUrl', 'albumName', 'localPath',
+                           'mimeType', 'width', 'height', 'sizeBytes', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(assetId);
       }
     }
   }

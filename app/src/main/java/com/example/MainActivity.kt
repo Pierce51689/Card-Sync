@@ -32,11 +32,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.TableChart
@@ -81,16 +83,20 @@ import com.example.ai.MultiLlmAgentOrchestrator
 import com.example.auth.authStateFlow
 import com.example.auth.signOutUser
 import com.example.data.CardRepository
+import com.example.data.PhotoVaultRepository
 import com.example.data.SpreadsheetRepository
 import com.example.firebase.FirebaseBootstrap
 import com.example.firebase.configureAppCheck
 import com.example.model.BatchLaunchAction
+import com.example.model.PhotoCloudProvider
+import com.example.network.CloudPhotoSyncService
 import com.example.network.MarketPriceService
 import com.example.network.MarketplaceCrossListService
 import com.example.network.UrlInventorySyncService
 import com.example.spreadsheet.parseCellRef
 import com.example.ui.AiAgentViewModel
 import com.example.ui.CardSyncViewModel
+import com.example.ui.PhotoVaultViewModel
 import com.example.ui.SpreadsheetViewModel
 import com.example.ui.UiState
 import com.example.ui.batch.AndroidBatchImagePipeline
@@ -104,8 +110,10 @@ import com.example.ui.screens.AiAgentDashPanel
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.MissingFirebaseConfigScreen
 import com.example.ui.screens.BatchManagerScreen
+import com.example.ui.screens.CollectionScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.InventorySpreadsheetScreen
+import com.example.ui.screens.PhotoVaultDialog
 import com.example.ui.screens.PlatformsScreen
 import com.example.ui.screens.ScanAndListScreen
 import com.example.ui.theme.CardSyncTheme
@@ -124,8 +132,9 @@ private enum class MainTab(
     val testTag: String,
 ) {
     DASHBOARD(R.string.nav_dashboard, Icons.Rounded.Dashboard, Icons.Outlined.Dashboard, "nav_dashboard"),
-    SPREADSHEET(R.string.nav_inventory, Icons.Rounded.TableChart, Icons.Outlined.TableChart, "nav_spreadsheet"),
+    COLLECTION(R.string.nav_collection, Icons.Rounded.CollectionsBookmark, Icons.Outlined.CollectionsBookmark, "nav_collection"),
     SCAN(R.string.nav_scan, Icons.Rounded.AddAPhoto, Icons.Outlined.AddAPhoto, "nav_scan"),
+    SPREADSHEET(R.string.nav_inventory, Icons.Rounded.TableChart, Icons.Outlined.TableChart, "nav_spreadsheet"),
     PLATFORMS(R.string.nav_platforms, Icons.Rounded.Storefront, Icons.Outlined.Storefront, "nav_platforms"),
 }
 
@@ -258,13 +267,34 @@ private fun AuthenticatedAppShell(
         }
     )
 
+    val photoVaultViewModel: PhotoVaultViewModel = viewModel(
+        key = "photos_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                PhotoVaultViewModel(
+                    repository = PhotoVaultRepository(db),
+                    syncService = CloudPhotoSyncService(),
+                    currentUserId = currentUserId,
+                )
+            }
+        }
+    )
+
     val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val cardsState by viewModel.cardsState.collectAsStateWithLifecycle()
     val filteredCards by viewModel.filteredCards.collectAsStateWithLifecycle()
     val crossListingsState by viewModel.crossListingsState.collectAsStateWithLifecycle()
     val filterState by viewModel.filterState.collectAsStateWithLifecycle()
     val selectedCardId by viewModel.selectedCardId.collectAsStateWithLifecycle()
+    val selectedCardCrossListingsState by viewModel.selectedCardCrossListings.collectAsStateWithLifecycle()
     val selectedCardHistoryState by viewModel.selectedCardPriceHistory.collectAsStateWithLifecycle()
+    val hasMoreCards by viewModel.hasMoreCards.collectAsStateWithLifecycle()
+    val isLoadingMoreCards by viewModel.isLoadingMoreCards.collectAsStateWithLifecycle()
     val scanDraft by viewModel.scanDraft.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val isBusyGlobalSync by viewModel.isBusyGlobalSync.collectAsStateWithLifecycle()
@@ -318,7 +348,13 @@ private fun AuthenticatedAppShell(
     var showBatchManager by rememberSaveable { mutableStateOf(false) }
     var batchLaunchAction by rememberSaveable { mutableStateOf(BatchLaunchAction.NONE) }
     var showAiDash by rememberSaveable { mutableStateOf(false) }
+    var showPhotoVault by rememberSaveable { mutableStateOf(false) }
     var activeSheetCellRef by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val openPhotoVault: (PhotoCloudProvider) -> Unit = { provider ->
+        photoVaultViewModel.selectProvider(provider)
+        showPhotoVault = true
+    }
 
     val agentContextSnapshot = remember(
         currentTab,
@@ -506,6 +542,7 @@ private fun AuthenticatedAppShell(
                                 onShowMessage = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 },
+                                onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.GOOGLE_PHOTOS) },
                             )
                         } else {
                             when (currentTab) {
@@ -524,6 +561,23 @@ private fun AuthenticatedAppShell(
                                         onOpenBatchManager = { action ->
                                             batchLaunchAction = action
                                             showBatchManager = true
+                                        },
+                                    )
+                                }
+                                MainTab.COLLECTION -> {
+                                    CollectionScreen(
+                                        cardsState = cardsState,
+                                        hasMoreCards = hasMoreCards,
+                                        isLoadingMoreCards = isLoadingMoreCards,
+                                        onLoadMoreCards = viewModel::loadMoreCards,
+                                        onNavigateToScan = { currentTab = MainTab.SCAN },
+                                        onOpenInSpreadsheet = { card ->
+                                            viewModel.selectCard(card.id)
+                                            currentTab = MainTab.SPREADSHEET
+                                        },
+                                        onDeleteCard = viewModel::deleteCard,
+                                        onNotifyMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
                                     )
                                 }
@@ -575,16 +629,21 @@ private fun AuthenticatedAppShell(
                                         onDeleteLinkedUrl = sheetViewModel::deleteLinkedUrl,
                                         onNotifyMessage = sheetViewModel::notifyMessage,
                                         crossListingsState = crossListingsState,
+                                        selectedCardCrossListingsState = selectedCardCrossListingsState,
                                         crossListingCardIds = crossListingCardIds,
                                         isBusyBatchCrossList = isBusyGlobalSync,
+                                        hasMoreCards = hasMoreCards,
+                                        isLoadingMoreCards = isLoadingMoreCards,
+                                        onLoadMoreCards = viewModel::loadMoreCards,
                                         onOneClickCrossListCard = viewModel::oneClickCrossListCard,
                                         onOneClickCrossListBatch = viewModel::oneClickCrossListBatch,
+                                        onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.DEVICE_PHOTOS) },
                                     )
                                 }
                                 MainTab.SCAN -> {
                                     ScanAndListScreen(
                                         draft = scanDraft,
-                                        onImageSelected = viewModel::processUploadedCardPhoto,
+                                        onImageSelected = { uri -> viewModel.processUploadedCardPhoto(uri, context) },
                                         onPaddingChanged = viewModel::reprocessPadding,
                                         onUpdateDraft = viewModel::updateDraftField,
                                         onRegenerateDescription = viewModel::regenerateStandardDescription,
@@ -592,6 +651,9 @@ private fun AuthenticatedAppShell(
                                         onCalculateManualMedian = viewModel::recalculateDraftMedianFromManualComps,
                                         onTogglePlatform = viewModel::toggleDraftPlatform,
                                         onSaveToSpreadsheet = viewModel::saveDraftToInventoryAndAutoCrossList,
+                                        onSaveToCollection = viewModel::saveDraftToCollection,
+                                        onSavePhotoToDevice = { viewModel.saveDraftPhotoToDevice(context) },
+                                        onViewCollection = { currentTab = MainTab.COLLECTION },
                                         onResetDraft = viewModel::resetScanDraft,
                                         onApplySlabCert = viewModel::applySlabCert,
                                         onClearSlabCert = viewModel::clearSlabCert,
@@ -599,6 +661,7 @@ private fun AuthenticatedAppShell(
                                             scanDraft.savedCardId?.let { viewModel.selectCard(it) }
                                             currentTab = MainTab.SPREADSHEET
                                         },
+                                        onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.GOOGLE_PHOTOS) },
                                     )
                                 }
                                 MainTab.PLATFORMS -> {
@@ -625,6 +688,7 @@ private fun AuthenticatedAppShell(
                                         onFetchEbayPolicies = viewModel::fetchEbayBusinessPolicies,
                                         onDismissEbayPolicies = viewModel::clearEbayBusinessPolicies,
                                         onNotifyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                        onOpenPhotoVault = openPhotoVault,
                                     )
                                 }
                             }
@@ -704,6 +768,26 @@ private fun AuthenticatedAppShell(
                         }
                     }
                 }
+            }
+
+            if (showPhotoVault) {
+                PhotoVaultDialog(
+                    viewModel = photoVaultViewModel,
+                    cards = allCards,
+                    activeDraftStudioPath = if (currentTab == MainTab.SCAN) scanDraft.processedImage?.localPath else null,
+                    activeDraftTitle = if (currentTab == MainTab.SCAN) scanDraft.characterOrPlayer else null,
+                    selectedCard = selectedCard,
+                    onDismiss = { showPhotoVault = false },
+                    onSendSingleToScan = { uri ->
+                        showBatchManager = false
+                        currentTab = MainTab.SCAN
+                        viewModel.processUploadedCardPhoto(uri, context)
+                    },
+                    onSendToBatch = { paths ->
+                        batchViewModel.coordinator.enqueuePhotos(paths)
+                        showBatchManager = true
+                    },
+                )
             }
         }
     }

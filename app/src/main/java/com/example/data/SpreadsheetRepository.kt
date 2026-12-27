@@ -60,12 +60,17 @@ class SpreadsheetRepository(
         )
     }
 
-    fun observeLinkedUrls(userId: String): Flow<List<LinkedInventoryUrl>> = flow {
+    fun observeLinkedUrls(
+        userId: String,
+        limit: Long = DEFAULT_LINKED_URLS_LIMIT,
+    ): Flow<List<LinkedInventoryUrl>> = flow {
         val path = "users/$userId/linkedUrls"
+        val boundedLimit = limit.coerceIn(1L, 200L)
         emitAll(
             db.collection("users").document(userId)
                 .collection("linkedUrls")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(boundedLimit)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(
@@ -125,6 +130,69 @@ class SpreadsheetRepository(
                 ).await()
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertLinkedUrlsBatch(items: List<LinkedInventoryUrl>): Result<Int> {
+        val validItems = items.mapNotNull { item ->
+            val cleanUrl = item.url.trim().take(600)
+            if (cleanUrl.length >= 8 && isHttpOrHttps(cleanUrl)) item else null
+        }
+        if (validItems.isEmpty()) return Result.success(0)
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/linkedUrls"
+        return try {
+            val uid = requireUserId()
+            val colRef = db.collection("users").document(uid).collection("linkedUrls")
+            path = colRef.path
+            validItems.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    val cleanUrl = item.url.trim().take(600)
+                    val cleanLabel = item.label.trim().take(100).ifBlank { "Linked Inventory" }
+                    val cleanHint = item.platformHint.trim().take(40).ifBlank { "Custom" }
+                    val cleanStatus = LinkedUrlStatus.fromName(item.lastStatus).name
+                    if (item.id.isNotBlank()) {
+                        val docRef = colRef.document(item.id)
+                        val updates = mutableMapOf<String, Any?>(
+                            "label" to cleanLabel,
+                            "url" to cleanUrl,
+                            "platformHint" to cleanHint,
+                            "notes" to item.notes.trim().take(400),
+                            "linkedCardId" to item.linkedCardId.trim().take(128).ifBlank { null },
+                            "trackedQuantity" to item.trackedQuantity.coerceIn(0L, 1_000_000L),
+                            "trackedPriceCents" to item.trackedPriceCents.coerceIn(0L, 1_000_000_000L),
+                            "lastStatus" to cleanStatus,
+                            "lastSummary" to item.lastSummary.trim().take(240),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ).filterNonNullValues()
+                        batch.update(docRef, updates)
+                    } else {
+                        val docRef = colRef.document()
+                        val payload = mutableMapOf<String, Any?>(
+                            "userId" to uid,
+                            "label" to cleanLabel,
+                            "url" to cleanUrl,
+                            "platformHint" to cleanHint,
+                            "notes" to item.notes.trim().take(400).ifBlank { null },
+                            "linkedCardId" to item.linkedCardId.trim().take(128).ifBlank { null },
+                            "trackedQuantity" to item.trackedQuantity.coerceIn(0L, 1_000_000L),
+                            "trackedPriceCents" to item.trackedPriceCents.coerceIn(0L, 1_000_000_000L),
+                            "lastStatus" to cleanStatus,
+                            "lastSummary" to item.lastSummary.trim().take(240).ifBlank { null },
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ).filterNonNullValues()
+                        batch.set(docRef, payload)
+                    }
+                }
+                batch.commit().await()
+            }
+            Result.success(validItems.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -351,6 +419,8 @@ class SpreadsheetRepository(
     }
 
     companion object {
+        const val DEFAULT_LINKED_URLS_LIMIT = 100L
+
         fun isHttpOrHttps(url: String): Boolean =
             url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
     }

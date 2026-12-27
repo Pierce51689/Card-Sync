@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.export.CsvAndShareExporter
 import com.example.export.ExcelXlsxWorkbook
 import com.example.model.LinkedInventoryUrl
 import com.example.model.SheetColumnFormat
@@ -137,5 +138,54 @@ class ExcelXlsxWorkbookTest {
         }
         val res = ExcelXlsxWorkbook.readWorkbook(ByteArrayInputStream(baos.toByteArray()), "user_1")
         assertTrue("Expected DOCTYPE payload to fail", res.isFailure)
+    }
+
+    @Test
+    fun `reads XLSX with leading-slash rel targets, uppercase sharedStrings, and phonetic rPh tags`() {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("xl/workbook.xml"))
+            zos.write(
+                """<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory" sheetId="1" r:id="rId1"/></sheets></workbook>"""
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/_rels/workbook.xml.rels"))
+            zos.write(
+                """<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/tab1.xml"/></Relationships>"""
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/sharedStrings.xml"))
+            zos.write(
+                """<?xml version="1.0"?><sst><si><t>Title</t></si><si><t>Charizard</t><rPh sb="0" eb="1"><t>PHONETIC</t></rPh></si></sst>"""
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/worksheets/tab1.xml"))
+            zos.write(
+                """<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>"""
+                    .toByteArray(StandardCharsets.UTF_8)
+            )
+            zos.closeEntry()
+        }
+
+        val imported = ExcelXlsxWorkbook.readWorkbook(ByteArrayInputStream(baos.toByteArray()), "user_1").getOrThrow()
+        assertEquals(1, imported.cards.size)
+        assertEquals("Charizard", imported.cards.first().card.title)
+    }
+
+    @Test
+    fun `parses semicolon CSV and tab-separated TSV spreadsheets`() {
+        val semiCsv = "Title;Set;Year\nCharizard;Base Set;1999\n"
+        val semiRows = CsvAndShareExporter.parseRfc4180Csv(semiCsv)
+        assertEquals(listOf("Charizard", "Base Set", "1999"), semiRows[1])
+
+        val tsv = "Title\tSet\tYear\nLugia\tNeo Genesis\t2000\n"
+        val tsvRows = CsvAndShareExporter.parseRfc4180Csv(tsv)
+        assertEquals(listOf("Lugia", "Neo Genesis", "2000"), tsvRows[1])
     }
 }

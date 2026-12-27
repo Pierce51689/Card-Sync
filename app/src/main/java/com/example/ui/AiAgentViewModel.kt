@@ -2,12 +2,11 @@ package com.example.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
-import androidx.core.graphics.scale
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.util.SafeFileReader
 import com.example.ai.AgentContextSnapshot
 import com.example.ai.AgentMessage
 import com.example.ai.AiAgentSkill
@@ -28,8 +27,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import kotlin.math.max
-import kotlin.math.min
 
 private const val MAX_ATTACHMENT_SIDE_PX = 1536
 private const val ATTACHMENT_JPEG_QUALITY = 86
@@ -268,33 +265,11 @@ class AiAgentViewModel(
     )
 
     private fun encodeAttachment(context: Context, uri: Uri): EncodedAttachment? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: return null
-        val srcW = bounds.outWidth
-        val srcH = bounds.outHeight
-        if (srcW <= 0 || srcH <= 0) return null
-
-        var sample = 1
-        while (max(srcW / sample, srcH / sample) > MAX_ATTACHMENT_SIDE_PX * 2) {
-            sample *= 2
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: return null
-
-        val scale = min(
-            MAX_ATTACHMENT_SIDE_PX.toFloat() / decoded.width,
-            MAX_ATTACHMENT_SIDE_PX.toFloat() / decoded.height,
-        )
-        val finalBitmap = if (scale < 1f) {
-            decoded.scale(
-                width = (decoded.width * scale).toInt().coerceAtLeast(1),
-                height = (decoded.height * scale).toInt().coerceAtLeast(1),
-            ).also { if (it != decoded && !decoded.isRecycled) decoded.recycle() }
-        } else {
-            decoded
-        }
+        val finalBitmap = SafeFileReader.decodeOrientedBitmapBounded(
+            context = context,
+            uri = uri,
+            maxDim = MAX_ATTACHMENT_SIDE_PX,
+        ) ?: return null
 
         val baos = ByteArrayOutputStream()
         finalBitmap.compress(Bitmap.CompressFormat.JPEG, ATTACHMENT_JPEG_QUALITY, baos)

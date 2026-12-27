@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.CrossListingWriteEntry
 import com.example.model.AiCardAnalysis
 import com.example.model.BatchItemStage
 import com.example.model.CardCategory
@@ -125,6 +126,7 @@ class BatchUploadCoordinatorTest {
         val savedCards = CopyOnWriteArrayList<TradingCard>()
         val directCrossListCalls = CopyOnWriteArrayList<Pair<String, List<MarketplacePlatform>>>()
         val recordedListings = CopyOnWriteArrayList<Triple<String, String, String>>()
+        val batchCallCount = AtomicInteger(0)
 
         override suspend fun addCard(
             card: TradingCard,
@@ -170,6 +172,17 @@ class BatchUploadCoordinatorTest {
             externalUrl: String,
         ): Result<Unit> {
             recordedListings.add(Triple(card.id, platformCode, status))
+            return Result.success(Unit)
+        }
+
+        override suspend fun recordCrossListingsBatch(
+            card: TradingCard,
+            entries: List<CrossListingWriteEntry>,
+        ): Result<Unit> {
+            batchCallCount.incrementAndGet()
+            entries.forEach { entry ->
+                recordedListings.add(Triple(card.id, entry.platformCode, entry.status))
+            }
             return Result.success(Unit)
         }
     }
@@ -372,6 +385,7 @@ class BatchUploadCoordinatorTest {
         advanceUntilIdle()
 
         assertEquals(2, gateway.savedCards.size)
+        assertEquals(2, gateway.batchCallCount.get())
         val sportsCall = gateway.directCrossListCalls.first { it.first.contains("Jordan") }
         assertFalse(sportsCall.second.contains(MarketplacePlatform.TCGPLAYER))
         assertTrue(sportsCall.second.containsAll(listOf(MarketplacePlatform.EBAY, MarketplacePlatform.MERCARI)))

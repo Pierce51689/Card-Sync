@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.OrientationEventListener
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,6 +49,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Exposure
@@ -55,7 +59,6 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,9 +87,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -102,6 +108,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.batch.BatchPhotoStager
@@ -112,6 +119,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.StudioWhite
+import com.example.vision.CameraResolutionAnalytics
 import com.example.vision.CardImageGeometry
 import kotlinx.coroutines.delay
 import java.io.File
@@ -228,6 +236,8 @@ private fun HighResCameraViewfinder(
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -241,6 +251,7 @@ private fun HighResCameraViewfinder(
     val initBadge = stringResource(R.string.camera_badge_initializing)
     val maxHdSuffix = stringResource(R.string.camera_badge_max_hd)
     val defaultHint = stringResource(R.string.camera_guide_hint)
+    val capturingHint = stringResource(R.string.camera_capturing_hold_steady)
     val focusLockedHint = stringResource(R.string.camera_focus_locked)
     val focusRetryHint = stringResource(R.string.camera_focus_retry)
     val torchHint = stringResource(R.string.camera_torch_active)
@@ -266,6 +277,9 @@ private fun HighResCameraViewfinder(
     var isCameraUnavailable by remember { mutableStateOf(false) }
 
     var resolutionBadge by remember { mutableStateOf(initBadge) }
+    var previewAspectRatio by remember { mutableStateOf<Float?>(null) }
+    var showAnalyticsDialog by remember { mutableStateOf(false) }
+    val analyticsSnapshot by CameraResolutionAnalytics.snapshot.collectAsStateWithLifecycle()
     var hasFlashUnit by remember { mutableStateOf(false) }
     var flashMode by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var isTorchOn by remember { mutableStateOf(false) }
@@ -275,7 +289,8 @@ private fun HighResCameraViewfinder(
     var exposureUi by remember { mutableStateOf(ExposureUiState()) }
     var showExposureSlider by remember { mutableStateOf(false) }
 
-    var currentRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+    var currentRotation by remember { mutableIntStateOf(displayRotation) }
     var focusState by remember { mutableStateOf<FocusReticleState?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var showShutterFlash by remember { mutableStateOf(false) }
@@ -341,21 +356,23 @@ private fun HighResCameraViewfinder(
                         else -> null
                     }
                     if (selector == null) {
+                        CameraResolutionAnalytics.recordWarning("BIND", "No hardware back or front camera available.")
                         isCameraUnavailable = true
                         return@addListener
                     }
 
+                    val previewRotation = view.display?.rotation ?: currentRotation
                     val previewSelector = ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                         .setAllowedResolutionMode(ResolutionSelector.PREFER_CAPTURE_RATE_OVER_HIGHER_RESOLUTION)
                         .build()
                     val preview = Preview.Builder()
                         .setResolutionSelector(previewSelector)
-                        .setTargetRotation(currentRotation)
+                        .setTargetRotation(previewRotation)
                         .build()
                         .also { it.surfaceProvider = previewView.surfaceProvider }
 
-                    val (camera, capture) = bindWithHighestResolutionFallback(
+                    val (camera, capture, bindTierLabel) = bindWithHighestResolutionFallback(
                         provider = provider,
                         lifecycleOwner = lifecycleOwner,
                         selector = selector,
@@ -368,18 +385,43 @@ private fun HighResCameraViewfinder(
                     imageCapture = capture
                     isCameraUnavailable = false
 
-                    val updateResBadge = {
-                        val res = capture.resolutionInfo?.resolution
-                        if (res != null) {
+                    var lastReportedCaptureRes: android.util.Size? = null
+                    val updateResolutionAndAnalytics = {
+                        val capRes = capture.resolutionInfo?.resolution
+                        val prevInfo = preview.resolutionInfo
+                        val prevRes = prevInfo?.resolution
+                        if (prevInfo != null && prevRes != null && prevRes.width > 0 && prevRes.height > 0) {
+                            val rot = prevInfo.rotationDegrees
+                            previewAspectRatio = if (rot == 90 || rot == 270) {
+                                prevRes.height.toFloat() / prevRes.width.toFloat()
+                            } else {
+                                prevRes.width.toFloat() / prevRes.height.toFloat()
+                            }
+                        }
+                        if (capRes != null) {
                             resolutionBadge = CardImageGeometry.formatResolutionBadge(
-                                width = res.width,
-                                height = res.height,
+                                width = capRes.width,
+                                height = capRes.height,
                                 suffix = maxHdSuffix,
                             )
                         }
+                        if (capRes != null && capRes != lastReportedCaptureRes) {
+                            lastReportedCaptureRes = capRes
+                            CameraResolutionAnalytics.recordCameraBound(
+                                cameraInfo = camera.cameraInfo,
+                                modeLabel = if (isBatchMode) "Batch HD" else "Single HD",
+                                bindTierLabel = bindTierLabel,
+                                previewResolution = prevRes,
+                                captureResolution = capRes,
+                            )
+                        }
                     }
-                    updateResBadge()
-                    previewView.post { updateResBadge() }
+                    updateResolutionAndAnalytics()
+                    previewView.previewStreamState.observe(lifecycleOwner) { streamState ->
+                        if (streamState == PreviewView.StreamState.STREAMING) {
+                            updateResolutionAndAnalytics()
+                        }
+                    }
 
                     val info = camera.cameraInfo
                     hasFlashUnit = info.hasFlashUnit()
@@ -403,6 +445,10 @@ private fun HighResCameraViewfinder(
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to bind high-resolution CameraX use cases", e)
+                    CameraResolutionAnalytics.recordWarning(
+                        category = "BIND",
+                        message = "CameraX bind failed: ${e.localizedMessage ?: e.javaClass.simpleName}",
+                    )
                     isCameraUnavailable = true
                 }
             },
@@ -429,7 +475,8 @@ private fun HighResCameraViewfinder(
         val capture = imageCapture
         if (capture != null && !isCapturing) {
             isCapturing = true
-            showShutterFlash = true
+            val captureStartMs = SystemClock.elapsedRealtime()
+            var captureStartedFired = false
             try {
                 val (file, uri) = BatchPhotoStager.createCameraCaptureFile(context)
                 val outputOptions = ImageCapture.OutputFileOptions.Builder(file).build()
@@ -439,13 +486,31 @@ private fun HighResCameraViewfinder(
                     outputOptions,
                     cameraExecutor,
                     object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        override fun onCaptureStarted() {
+                            captureStartedFired = true
                             mainExecutor.execute {
+                                showShutterFlash = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        }
+
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            val latencyMs = (SystemClock.elapsedRealtime() - captureStartMs).coerceAtLeast(0L)
+                            val validFile = file.exists() && file.length() > 0L
+                            if (validFile) {
+                                CameraResolutionAnalytics.recordCaptureFile(file = file, latencyMs = latencyMs)
+                            }
+                            mainExecutor.execute {
+                                if (!captureStartedFired) {
+                                    showShutterFlash = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
                                 isCapturing = false
-                                if (file.exists() && file.length() > 0L) {
+                                if (validFile) {
                                     latestOnPhotoCaptured(file, uri)
                                 } else {
                                     runCatching { file.delete() }
+                                    CameraResolutionAnalytics.recordWarning("CAPTURE", "Saved JPEG file was empty.")
                                     latestOnShowMessage(captureErrorMsg)
                                 }
                             }
@@ -454,6 +519,10 @@ private fun HighResCameraViewfinder(
                         override fun onError(exception: ImageCaptureException) {
                             Log.e(TAG, "High-res image capture failed", exception)
                             runCatching { file.delete() }
+                            CameraResolutionAnalytics.recordWarning(
+                                category = "CAPTURE",
+                                message = "Still capture error (${exception.imageCaptureError}): ${exception.localizedMessage ?: "unknown"}",
+                            )
                             mainExecutor.execute {
                                 isCapturing = false
                                 latestOnShowMessage(captureErrorMsg)
@@ -463,6 +532,7 @@ private fun HighResCameraViewfinder(
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Unable to create capture output file", e)
+                CameraResolutionAnalytics.recordWarning("CAPTURE", "Failed to open capture output: ${e.localizedMessage}")
                 isCapturing = false
                 latestOnShowMessage(captureErrorMsg)
             }
@@ -481,6 +551,7 @@ private fun HighResCameraViewfinder(
     )
 
     val statusHint = when {
+        isCapturing -> capturingHint
         focusState?.status == FocusReticleStatus.FOCUSED -> focusLockedHint
         focusState?.status == FocusReticleStatus.FAILED -> focusRetryHint
         isTorchOn -> torchHint
@@ -513,13 +584,23 @@ private fun HighResCameraViewfinder(
                 )
             }
 
+            val analyticsCd = stringResource(R.string.cd_camera_resolution_analytics)
+            val badgeDotColor = when {
+                boundCamera == null -> AmberGold
+                analyticsSnapshot.warnings.isNotEmpty() -> AmberGold
+                else -> EmeraldGain
+            }
             Surface(
+                onClick = { showAnalyticsDialog = true },
                 color = ObsidianCard,
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, StudioWhite.copy(alpha = 0.16f)),
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .padding(horizontal = 4.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 4.dp)
+                    .semantics { contentDescription = analyticsCd }
+                    .testTag("hd_camera_resolution_badge_button"),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -530,7 +611,7 @@ private fun HighResCameraViewfinder(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (boundCamera != null) EmeraldGain else AmberGold),
+                            .background(badgeDotColor),
                     )
                     Text(
                         text = resolutionBadge,
@@ -542,6 +623,12 @@ private fun HighResCameraViewfinder(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("hd_camera_resolution_badge"),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Analytics,
+                        contentDescription = null,
+                        tint = StudioWhite.copy(alpha = 0.72f),
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
@@ -673,7 +760,10 @@ private fun HighResCameraViewfinder(
                         },
                 )
 
-                CardAlignmentGuideOverlay(statusHint = statusHint)
+                CardAlignmentGuideOverlay(
+                    statusHint = statusHint,
+                    previewAspectRatio = previewAspectRatio,
+                )
                 FocusReticleOverlay(focusState = focusState)
 
                 if (flashPulseAlpha > 0.01f) {
@@ -770,7 +860,7 @@ private fun HighResCameraViewfinder(
                         modifier = Modifier.testTag("hd_camera_system_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = stringResource(R.string.cd_camera_system_fallback),
                             modifier = Modifier.size(16.dp),
                         )
@@ -902,7 +992,7 @@ private fun HighResCameraViewfinder(
                                 .testTag("hd_camera_system_button"),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                 contentDescription = stringResource(R.string.cd_camera_system_fallback),
                                 modifier = Modifier.size(16.dp),
                             )
@@ -914,6 +1004,14 @@ private fun HighResCameraViewfinder(
             }
         }
     }
+
+    if (showAnalyticsDialog) {
+        CameraAnalyticsDialog(
+            snapshot = analyticsSnapshot,
+            onClearLog = CameraResolutionAnalytics::clearLog,
+            onDismiss = { showAnalyticsDialog = false },
+        )
+    }
 }
 
 private fun bindWithHighestResolutionFallback(
@@ -923,7 +1021,7 @@ private fun bindWithHighestResolutionFallback(
     preview: Preview,
     rotation: Int,
     flashMode: Int,
-): Pair<Camera, ImageCapture> {
+): Triple<Camera, ImageCapture, String> {
     val preferredCapture = buildMaxQualityImageCapture(
         preferHigherResolution = true,
         rotation = rotation,
@@ -932,17 +1030,34 @@ private fun bindWithHighestResolutionFallback(
     return try {
         provider.unbindAll()
         val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, preferredCapture)
-        camera to preferredCapture
+        Triple(camera, preferredCapture, "MAX_QUALITY_HIGHEST_RES")
     } catch (e: IllegalArgumentException) {
         Log.w(TAG, "High-res still + preview combination unsupported; retrying with standard capture-rate mode", e)
-        provider.unbindAll()
-        val fallbackCapture = buildMaxQualityImageCapture(
-            preferHigherResolution = false,
-            rotation = rotation,
-            flashMode = flashMode,
-        )
-        val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackCapture)
-        camera to fallbackCapture
+        try {
+            provider.unbindAll()
+            val fallbackCapture = buildMaxQualityImageCapture(
+                preferHigherResolution = false,
+                rotation = rotation,
+                flashMode = flashMode,
+            )
+            val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackCapture)
+            Triple(camera, fallbackCapture, "MAX_QUALITY_FALLBACK_RATE")
+        } catch (e2: IllegalArgumentException) {
+            Log.w(TAG, "Max quality fallback rejected; binding safe latency compatibility stream", e2)
+            provider.unbindAll()
+            val safeSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .build()
+            val safeCapture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(98)
+                .setResolutionSelector(safeSelector)
+                .setTargetRotation(rotation)
+                .setFlashMode(flashMode)
+                .build()
+            val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, safeCapture)
+            Triple(camera, safeCapture, "SAFE_COMPATIBILITY_FALLBACK")
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package com.example.network
 
 import com.example.export.CsvAndShareExporter
 import com.example.export.ImportedWorkbookData
+import com.example.util.SafeFileReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -121,13 +122,14 @@ class UrlInventorySyncService {
                     var total = 0
                     while (total < MAX_RESPONSE_BYTES) {
                         val n = stream.read(buf, 0, minOf(buf.size, MAX_RESPONSE_BYTES - total))
-                        if (n <= 0) break
+                        if (n < 0) break
+                        if (n == 0) continue
                         out.write(buf, 0, n)
                         total += n
                     }
                     out.toByteArray()
                 } ?: ByteArray(0)
-                return Triple(contentType, String(bodyBytes, Charsets.UTF_8), resp.code)
+                return Triple(contentType, SafeFileReader.decodeTextBytes(bodyBytes), resp.code)
             }
         }
         throw IllegalStateException("Too many redirects.")

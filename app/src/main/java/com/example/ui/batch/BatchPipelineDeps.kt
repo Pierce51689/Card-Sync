@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.example.ai.CardAiAnalyzer
 import com.example.data.CardRepository
+import com.example.data.CrossListingWriteEntry
 import com.example.model.AiCardAnalysis
 import com.example.model.CardCategory
 import com.example.model.MarketValuationResult
@@ -16,6 +17,7 @@ import com.example.network.ApiCredentialsConfig
 import com.example.network.CrossListOutcome
 import com.example.network.MarketPriceService
 import com.example.network.MarketplaceCrossListService
+import com.example.util.SafeFileReader
 import com.example.vision.CardImageGeometry
 import com.example.vision.CardImageProcessor
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,8 @@ data class StagedStudioImage(
     val thumbnailBase64: String,
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
 )
 
 interface BatchImagePipeline {
@@ -78,6 +82,23 @@ interface BatchInventoryGateway {
         externalListingId: String = "",
         externalUrl: String = "",
     ): Result<Unit>
+
+    suspend fun recordCrossListingsBatch(
+        card: TradingCard,
+        entries: List<CrossListingWriteEntry>,
+    ): Result<Unit> = run {
+        entries.forEach { entry ->
+            val res = recordCrossListing(
+                card = card,
+                platformCode = entry.platformCode,
+                status = entry.status,
+                externalListingId = entry.externalListingId,
+                externalUrl = entry.externalUrl,
+            )
+            if (res.isFailure) return@run res
+        }
+        Result.success(Unit)
+    }
 }
 
 class AndroidBatchImagePipeline(
@@ -97,12 +118,16 @@ class AndroidBatchImagePipeline(
             // so 20+ queued photos never exhaust heap memory.
             val outW = processed.outputWidth
             val outH = processed.outputHeight
+            val srcW = processed.sourceWidth
+            val srcH = processed.sourceHeight
             processed.studioBitmap.recycle()
             StagedStudioImage(
                 localPath = processed.localPath,
                 thumbnailBase64 = processed.thumbnailBase64,
                 outputWidth = outW,
                 outputHeight = outH,
+                sourceWidth = srcW,
+                sourceHeight = srcH,
             )
         }
     }
@@ -170,6 +195,11 @@ class FirestoreBatchInventoryGateway(
         externalListingId = externalListingId,
         externalUrl = externalUrl,
     )
+
+    override suspend fun recordCrossListingsBatch(
+        card: TradingCard,
+        entries: List<CrossListingWriteEntry>,
+    ): Result<Unit> = repository.recordCrossListingsBatch(card = card, entries = entries)
 }
 
 object BatchPhotoStager {
@@ -183,7 +213,11 @@ object BatchPhotoStager {
             uris.mapNotNull { uri ->
                 try {
                     val dest = File(intakeDir, "intake_${UUID.randomUUID()}.img")
-                    val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val copied = SafeFileReader.openStream(
+                        context,
+                        uri,
+                        preferredMimePrefixes = SafeFileReader.IMAGE_MIME_PREFS,
+                    )?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                         true
                     } ?: false
@@ -221,6 +255,23 @@ object BatchPhotoStager {
                 val cacheRoot = context.cacheDir.canonicalPath
                 if (file.canonicalPath.startsWith(cacheRoot) && file.exists()) {
                     file.delete()
+                }
+            }
+        }
+    }
+
+    suspend fun pruneStaleCache(
+        context: Context,
+        maxAgeMillis: Long = 24L * 60L * 60L * 1000L,
+    ) = withContext(Dispatchers.IO) {
+        val cutoffMs = System.currentTimeMillis() - maxAgeMillis
+        listOf("camera", "batch_intake", "single_intake", "photo_vault", "intake_work").forEach { dirName ->
+            val dir = File(context.cacheDir, dirName)
+            if (dir.isDirectory) {
+                dir.listFiles()?.forEach { child ->
+                    if (child.isFile && child.lastModified() in 1L until cutoffMs) {
+                        runCatching { child.delete() }
+                    }
                 }
             }
         }

@@ -160,25 +160,25 @@ class CardImageGeometryTest {
 
     @Test
     fun computeAdaptiveStudioFrameSize_respectsBoundsAspectAndParity() {
-        // High-res single shot caps cleanly at 2668 x 3600 (even, 20:27 aspect)
+        // High-res single shot caps cleanly at 2964 x 4000 (even, 20:27 aspect, 11.9 MP)
         val singleMax = CardImageGeometry.computeAdaptiveStudioFrameSize(
             croppedWidth = 2800,
             croppedHeight = 3920,
             paddingFraction = 0.08f,
             maxLongEdge = CardImageGeometry.DEFAULT_SINGLE_MAX_LONG_EDGE,
         )
-        assertEquals(2668, singleMax.width)
-        assertEquals(3600, singleMax.height)
+        assertEquals(2964, singleMax.width)
+        assertEquals(4000, singleMax.height)
 
-        // High-res batch shot caps at 2370 x 3200
+        // High-res batch shot also matches 2964 x 4000 (no artificial batch downscaling)
         val batchMax = CardImageGeometry.computeAdaptiveStudioFrameSize(
             croppedWidth = 2800,
             croppedHeight = 3920,
             paddingFraction = 0.08f,
             maxLongEdge = CardImageGeometry.DEFAULT_BATCH_MAX_LONG_EDGE,
         )
-        assertEquals(2370, batchMax.width)
-        assertEquals(3200, batchMax.height)
+        assertEquals(2964, batchMax.width)
+        assertEquals(4000, batchMax.height)
 
         // Small input floors at 1186 x 1600
         val minFrame = CardImageGeometry.computeAdaptiveStudioFrameSize(

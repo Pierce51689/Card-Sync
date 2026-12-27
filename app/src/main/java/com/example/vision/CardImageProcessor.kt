@@ -19,6 +19,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.withClip
 import androidx.exifinterface.media.ExifInterface
+import com.example.util.SafeFileReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -78,6 +79,7 @@ class CardImageProcessor(private val context: Context) {
         maxOutputLongEdge: Int = CardImageGeometry.DEFAULT_SINGLE_MAX_LONG_EDGE,
     ): Result<ProcessedCardImage> = withContext(Dispatchers.Default) {
         runCatching {
+            val startNs = System.nanoTime()
             val isLowRam = isLowRamDevice()
             val effectiveMaxLongEdge = if (isLowRam) {
                 min(maxOutputLongEdge, CardImageGeometry.LOW_RAM_MAX_LONG_EDGE)
@@ -94,58 +96,107 @@ class CardImageProcessor(private val context: Context) {
             }
             val clampedPadding = paddingFraction.coerceIn(0.03f, 0.16f)
 
-            val metadata = readImageMetadata(uri)
-                ?: throw IllegalStateException("Unable to read selected card photo dimensions.")
+            val materialized = SafeFileReader.materializeForRandomAccess(context, uri)
+                ?: throw IllegalStateException("Unable to read selected card photo. If stored in the cloud, wait for download or re-select it.")
+            val workUri = Uri.fromFile(materialized.file)
 
-            // Pass 1: Lightweight oriented preview for boundary detection
-            val analysisBitmap = decodeOrientedBitmap(
-                uri = uri,
-                rawWidth = metadata.width,
-                rawHeight = metadata.height,
-                rotationDegrees = metadata.rotationDegrees,
-                targetMaxDim = ANALYSIS_MAX_DIM,
-                maxPixels = 1_500_000L,
-            ) ?: throw IllegalStateException("Unable to decode selected card photo.")
+            val croppedWidth: Int
+            val croppedHeight: Int
+            var usedRegionDecoder = false
+            var decodedSampleSize = 1
+            val metadata: RawImageMetadata
+            val detection: DetectedCardBounds
+            val studioBitmap: Bitmap
 
-            val detection = try {
-                detectCardNormalizedBounds(analysisBitmap)
-            } finally {
-                if (!analysisBitmap.isRecycled) analysisBitmap.recycle()
-            }
+            try {
+                metadata = readImageMetadata(workUri)
+                    ?: throw IllegalStateException("Unable to read selected card photo dimensions.")
 
-            // Pass 2: Full-resolution region decode of just the detected card
-            val rawRegion = CardImageGeometry.mapOrientedNormalizedRectToRaw(
-                rect = detection.normalizedRect,
-                rawWidth = metadata.width,
-                rawHeight = metadata.height,
-                rotationDegrees = metadata.rotationDegrees,
-            )
-            val croppedCard = decodeCardRegionOriented(
-                uri = uri,
-                rawRegion = rawRegion,
-                rotationDegrees = metadata.rotationDegrees,
-                targetMaxDim = effectiveMaxLongEdge,
-                maxPixels = maxDecodedPixels,
-            ) ?: decodeFullAndCropFallback(
-                uri = uri,
-                metadata = metadata,
-                normalizedRect = detection.normalizedRect,
-                targetMaxDim = effectiveMaxLongEdge,
-                maxPixels = maxDecodedPixels,
-            ) ?: throw IllegalStateException("Unable to decode high-resolution card region.")
+                // Pass 1: Lightweight oriented preview for boundary detection
+                val analysisBitmap = decodeOrientedBitmap(
+                    uri = workUri,
+                    rawWidth = metadata.width,
+                    rawHeight = metadata.height,
+                    rotationDegrees = metadata.rotationDegrees,
+                    targetMaxDim = ANALYSIS_MAX_DIM,
+                    maxPixels = 1_500_000L,
+                ) ?: throw IllegalStateException("Unable to decode selected card photo.")
 
-            val studioBitmap = try {
-                renderCenteredWhiteStudioFrame(
-                    croppedCard = croppedCard,
-                    paddingFraction = clampedPadding,
-                    maxLongEdge = effectiveMaxLongEdge,
+                detection = try {
+                    detectCardNormalizedBounds(analysisBitmap)
+                } finally {
+                    if (!analysisBitmap.isRecycled) analysisBitmap.recycle()
+                }
+
+                // Pass 2: Full-resolution region decode of just the detected card
+                val rawRegion = CardImageGeometry.mapOrientedNormalizedRectToRaw(
+                    rect = detection.normalizedRect,
+                    rawWidth = metadata.width,
+                    rawHeight = metadata.height,
+                    rotationDegrees = metadata.rotationDegrees,
                 )
+                val regionResult = decodeCardRegionOriented(
+                    uri = workUri,
+                    rawRegion = rawRegion,
+                    rotationDegrees = metadata.rotationDegrees,
+                    targetMaxDim = effectiveMaxLongEdge,
+                    maxPixels = maxDecodedPixels,
+                )
+                val croppedCard = if (regionResult != null) {
+                    usedRegionDecoder = true
+                    decodedSampleSize = regionResult.second
+                    regionResult.first
+                } else {
+                    decodedSampleSize = CardImageGeometry.computeSampleSize(
+                        width = metadata.width,
+                        height = metadata.height,
+                        targetMaxDim = effectiveMaxLongEdge,
+                        maxPixels = maxDecodedPixels,
+                    )
+                    decodeFullAndCropFallback(
+                        uri = workUri,
+                        metadata = metadata,
+                        normalizedRect = detection.normalizedRect,
+                        targetMaxDim = effectiveMaxLongEdge,
+                        maxPixels = maxDecodedPixels,
+                    )
+                } ?: throw IllegalStateException("Unable to decode high-resolution card region.")
+
+                croppedWidth = croppedCard.width
+                croppedHeight = croppedCard.height
+
+                studioBitmap = try {
+                    renderCenteredWhiteStudioFrame(
+                        croppedCard = croppedCard,
+                        paddingFraction = clampedPadding,
+                        maxLongEdge = effectiveMaxLongEdge,
+                    )
+                } finally {
+                    if (!croppedCard.isRecycled) croppedCard.recycle()
+                }
             } finally {
-                if (!croppedCard.isRecycled) croppedCard.recycle()
+                if (materialized.isTemporaryCopy) {
+                    runCatching { materialized.file.delete() }
+                }
             }
 
             val savedFile = saveStudioPng(studioBitmap)
             val thumbBase64 = encodeCompactThumbnailBase64(studioBitmap)
+            val durationMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+
+            CameraResolutionAnalytics.recordStudioProcessing(
+                sourceWidth = metadata.width,
+                sourceHeight = metadata.height,
+                croppedWidth = croppedWidth,
+                croppedHeight = croppedHeight,
+                outputWidth = studioBitmap.width,
+                outputHeight = studioBitmap.height,
+                sampleSize = decodedSampleSize,
+                usedRegionDecoder = usedRegionDecoder,
+                lowRamMode = isLowRam,
+                pngBytes = runCatching { savedFile.length() }.getOrDefault(0L),
+                durationMs = durationMs,
+            )
 
             ProcessedCardImage(
                 localPath = savedFile.absolutePath,
@@ -200,22 +251,15 @@ class CardImageProcessor(private val context: Context) {
     }
 
     private fun readImageMetadata(uri: Uri): RawImageMetadata? {
-        val resolver = context.contentResolver
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
+        SafeFileReader.openStream(context, uri, preferredMimePrefixes = SafeFileReader.IMAGE_MIME_PREFS)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOpts)
         }
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
-        val rotationDegrees = resolver.openInputStream(uri)?.use { stream ->
+        val rotationDegrees = SafeFileReader.openStream(context, uri, preferredMimePrefixes = SafeFileReader.IMAGE_MIME_PREFS)?.use { stream ->
             runCatching {
-                val exif = ExifInterface(stream)
-                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                    else -> 0
-                }
+                ExifInterface(stream).rotationDegrees
             }.getOrDefault(0)
         } ?: 0
 
@@ -232,10 +276,10 @@ class CardImageProcessor(private val context: Context) {
         rotationDegrees: Int,
         targetMaxDim: Int,
         maxPixels: Long,
-    ): Bitmap? {
+    ): Pair<Bitmap, Int>? {
         if (rawRegion.width < 2 || rawRegion.height < 2) return null
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
+            SafeFileReader.openStream(context, uri, preferredMimePrefixes = SafeFileReader.IMAGE_MIME_PREFS)?.use { stream ->
                 val decoder = openRegionDecoder(stream) ?: return@use null
                 try {
                     val sample = CardImageGeometry.computeSampleSize(
@@ -251,7 +295,7 @@ class CardImageProcessor(private val context: Context) {
                     }
                     val rect = Rect(rawRegion.left, rawRegion.top, rawRegion.right, rawRegion.bottom)
                     val regionBitmap = decoder.decodeRegion(rect, opts) ?: return@use null
-                    rotateBitmapIfNeeded(regionBitmap, rotationDegrees)
+                    rotateBitmapIfNeeded(regionBitmap, rotationDegrees) to sample
                 } finally {
                     decoder.recycle()
                 }
@@ -313,7 +357,7 @@ class CardImageProcessor(private val context: Context) {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+        val raw = SafeFileReader.openStream(context, uri, preferredMimePrefixes = SafeFileReader.IMAGE_MIME_PREFS)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: return null
         return rotateBitmapIfNeeded(raw, rotationDegrees)
@@ -328,7 +372,7 @@ class CardImageProcessor(private val context: Context) {
     }
 
     private fun detectCardNormalizedBounds(source: Bitmap): DetectedCardBounds {
-        val analysisMax = 220
+        val analysisMax = ANALYSIS_MAX_DIM
         val scale = min(
             analysisMax.toFloat() / source.width.toFloat(),
             analysisMax.toFloat() / source.height.toFloat(),
@@ -430,15 +474,18 @@ class CardImageProcessor(private val context: Context) {
 
         val cx = (rawLeft + rawRight) / 2f
         val cy = (rawTop + rawBottom) / 2f
-        var cropW = (rawRight - rawLeft).coerceAtLeast(srcW * 0.25f)
-        var cropH = (rawBottom - rawTop).coerceAtLeast(srcH * 0.25f)
+        var cropW = (rawRight - rawLeft).coerceAtLeast(srcW * 0.25f) * 1.03f
+        var cropH = (rawBottom - rawTop).coerceAtLeast(srcH * 0.25f) * 1.03f
 
-        val targetAspect = 5f / 7f
+        // Support portrait standard cards (~0.71), graded slabs (~0.58), and landscape cards (~1.40)
+        // without slicing off slab headers or wide card borders.
+        val minAspect = 0.50f
+        val maxAspect = 1.58f
         val currentAspect = cropW / cropH
-        if (currentAspect > targetAspect * 1.15f) {
-            cropW = cropH * targetAspect
-        } else if (currentAspect < targetAspect * 0.85f) {
-            cropH = cropW / targetAspect
+        if (currentAspect > maxAspect) {
+            cropW = cropH * maxAspect
+        } else if (currentAspect < minAspect) {
+            cropH = cropW / minAspect
         }
 
         val normLeft = ((cx - cropW / 2f) / srcW).coerceIn(0f, 0.95f)

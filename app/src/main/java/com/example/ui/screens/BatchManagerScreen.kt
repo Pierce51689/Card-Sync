@@ -110,6 +110,7 @@ fun BatchManagerScreen(
     onPublishSelected: () -> Unit,
     onOpenSpreadsheet: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onClose)
@@ -311,6 +312,7 @@ fun BatchManagerScreen(
                     BatchEmptyDropzone(
                         onSnapBatch = launchCamera,
                         onUploadMultiple = launchMultiPicker,
+                        onOpenPhotoVault = onOpenPhotoVault,
                     )
                 }
             } else {
@@ -324,6 +326,7 @@ fun BatchManagerScreen(
                         onToggleRapidSnap = onToggleRapidSnap,
                         onRetryAllFailed = onRetryAllFailed,
                         onPollPrices = onPollLivePrices,
+                        onOpenPhotoVault = onOpenPhotoVault,
                     )
                 }
             }

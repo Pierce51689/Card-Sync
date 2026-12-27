@@ -3,14 +3,24 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
 import android.net.Uri
 import android.provider.Settings
+import android.util.Size
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.TorchState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
@@ -38,11 +48,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -68,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -91,6 +102,8 @@ import com.example.R
 import com.example.export.CsvAndShareExporter
 import com.example.ui.theme.EmeraldGain
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.util.SafeFileReader
+import com.example.vision.CameraResolutionAnalytics
 import com.example.vision.ParsedSlabCert
 import com.example.vision.SlabCertParser
 import com.example.vision.SlabGrader
@@ -98,6 +111,10 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private fun buildSlabScannerOptions(): BarcodeScannerOptions =
     BarcodeScannerOptions.Builder()
@@ -121,6 +138,7 @@ fun SlabScannerDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Camera, 1 = Manual
     var detectedCert by remember { mutableStateOf<ParsedSlabCert?>(null) }
@@ -161,48 +179,62 @@ fun SlabScannerDialog(
             if (uri == null) return@rememberLauncherForActivityResult
             isScanningPhoto = true
             statusMessage = null
-            val inputImage = runCatching { InputImage.fromFilePath(context, uri) }.getOrNull()
-            if (inputImage == null) {
-                isScanningPhoto = false
-                statusMessage = photoNotFoundMsg
-                return@rememberLauncherForActivityResult
-            }
-            photoScanner.process(inputImage)
-                .addOnSuccessListener { barcodes ->
-                    isScanningPhoto = false
-                    var parsedMatch: ParsedSlabCert? = null
-                    var rawFallback: String? = null
-                    for (code in barcodes) {
-                        val raw = code.rawValue ?: code.displayValue ?: continue
-                        if (rawFallback == null) rawFallback = raw
-                        val candidate = SlabCertParser.parse(raw)
-                        if (candidate != null) {
-                            parsedMatch = candidate
-                            break
-                        }
-                    }
-                    when {
-                        parsedMatch != null -> {
-                            detectedCert = parsedMatch
-                            statusMessage = null
-                        }
-                        rawFallback != null -> {
-                            manualInput = rawFallback
-                            selectedTab = 1
-                            statusMessage = context.getString(
-                                R.string.slab_barcode_unrecognized,
-                                rawFallback.take(36),
-                            )
-                        }
-                        else -> {
-                            statusMessage = photoNotFoundMsg
-                        }
-                    }
+            coroutineScope.launch {
+                val decodedBitmap = withContext(Dispatchers.IO) {
+                    SafeFileReader.decodeOrientedBitmapBounded(context, uri, maxDim = 2048)
                 }
-                .addOnFailureListener {
+                if (decodedBitmap == null) {
                     isScanningPhoto = false
                     statusMessage = photoNotFoundMsg
+                    return@launch
                 }
+                val inputImage = runCatching { InputImage.fromBitmap(decodedBitmap, 0) }.getOrNull()
+                if (inputImage == null) {
+                    if (!decodedBitmap.isRecycled) decodedBitmap.recycle()
+                    isScanningPhoto = false
+                    statusMessage = photoNotFoundMsg
+                    return@launch
+                }
+                photoScanner.process(inputImage)
+                    .addOnSuccessListener { barcodes ->
+                        isScanningPhoto = false
+                        var parsedMatch: ParsedSlabCert? = null
+                        var rawFallback: String? = null
+                        for (code in barcodes) {
+                            val raw = code.rawValue ?: code.displayValue ?: continue
+                            if (rawFallback == null) rawFallback = raw
+                            val candidate = SlabCertParser.parse(raw)
+                            if (candidate != null) {
+                                parsedMatch = candidate
+                                break
+                            }
+                        }
+                        when {
+                            parsedMatch != null -> {
+                                detectedCert = parsedMatch
+                                statusMessage = null
+                            }
+                            rawFallback != null -> {
+                                manualInput = rawFallback
+                                selectedTab = 1
+                                statusMessage = context.getString(
+                                    R.string.slab_barcode_unrecognized,
+                                    rawFallback.take(36),
+                                )
+                            }
+                            else -> {
+                                statusMessage = photoNotFoundMsg
+                            }
+                        }
+                    }
+                    .addOnFailureListener {
+                        isScanningPhoto = false
+                        statusMessage = photoNotFoundMsg
+                    }
+                    .addOnCompleteListener {
+                        if (!decodedBitmap.isRecycled) decodedBitmap.recycle()
+                    }
+            }
         },
     )
 
@@ -517,7 +549,7 @@ fun SlabScannerDialog(
                                             .height(48.dp)
                                             .testTag("slab_open_cert_button"),
                                     ) {
-                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(stringResource(R.string.slab_open_cert))
                                     }
@@ -556,6 +588,7 @@ fun SlabScannerDialog(
     }
 }
 
+@androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 @Composable
 private fun SlabLiveCameraView(
     pauseScanning: Boolean,
@@ -571,19 +604,34 @@ private fun SlabLiveCameraView(
 
     val scanner = remember { BarcodeScanning.getClient(buildSlabScannerOptions()) }
     val controller = remember(context) {
+        val analysisSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(1920, 1440),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                )
+            )
+            .build()
         LifecycleCameraController(context).apply {
             cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
+            imageAnalysisResolutionSelector = analysisSelector
+            isPinchToZoomEnabled = true
+            isTapToFocusEnabled = true
         }
     }
 
     DisposableEffect(lifecycleOwner, controller, scanner) {
         var lastDispatchedRaw: String? = null
+        controller.torchState.observe(lifecycleOwner) { ts ->
+            torchEnabled = ts == TorchState.ON
+        }
         controller.setImageAnalysisAnalyzer(
             mainExecutor,
             MlKitAnalyzer(
                 listOf(scanner),
-                CameraController.COORDINATE_SYSTEM_VIEW_REFERENCED,
+                ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED,
                 mainExecutor,
             ) { result ->
                 if (latestPaused) return@MlKitAnalyzer
@@ -599,6 +647,24 @@ private fun SlabLiveCameraView(
         )
         controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
         controller.bindToLifecycle(lifecycleOwner)
+        controller.initializationFuture.addListener(
+            {
+                runCatching {
+                    val info = controller.cameraInfo ?: return@runCatching
+                    val map = Camera2CameraInfo.from(info)
+                        .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val bestYuv = map?.getOutputSizes(ImageFormat.YUV_420_888)
+                        ?.minByOrNull { size ->
+                            abs(size.width.toLong() * size.height.toLong() - 1920L * 1440L)
+                        }
+                    CameraResolutionAnalytics.recordSlabScannerBound(
+                        analysisWidth = bestYuv?.width ?: 1920,
+                        analysisHeight = bestYuv?.height ?: 1440,
+                    )
+                }
+            },
+            mainExecutor,
+        )
         onDispose {
             runCatching { controller.clearImageAnalysisAnalyzer() }
             runCatching { controller.enableTorch(false) }

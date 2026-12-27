@@ -26,18 +26,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -100,10 +104,14 @@ fun ScanAndListScreen(
     onCalculateManualMedian: () -> Unit,
     onTogglePlatform: (String) -> Unit,
     onSaveToSpreadsheet: () -> Unit,
+    onSaveToCollection: () -> Unit = {},
+    onSavePhotoToDevice: () -> Unit = {},
+    onViewCollection: () -> Unit = {},
     onResetDraft: () -> Unit,
     onViewInSpreadsheet: () -> Unit,
     onApplySlabCert: (ParsedSlabCert) -> Unit = {},
     onClearSlabCert: () -> Unit = {},
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -247,6 +255,21 @@ fun ScanAndListScreen(
                             Text(stringResource(R.string.slab_scan_button))
                         }
 
+                        Spacer(Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = onOpenPhotoVault,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("scan_open_photo_vault_button"),
+                        ) {
+                            Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.photo_vault_button))
+                        }
+
                         draft.detectedSlab?.let { slab ->
                             Spacer(Modifier.height(10.dp))
                             Surface(
@@ -306,7 +329,7 @@ fun ScanAndListScreen(
                                             modifier = Modifier.testTag("detected_slab_open_cert_button"),
                                         ) {
                                             Icon(
-                                                Icons.Rounded.OpenInNew,
+                                                Icons.AutoMirrored.Rounded.OpenInNew,
                                                 contentDescription = stringResource(R.string.cd_slab_open_cert),
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -514,6 +537,186 @@ fun ScanAndListScreen(
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(10.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Instant Appraisal, Listing & Quick Save / Export Card
+            if (draft.processedImage != null &&
+                (draft.computedValuation != null || draft.askingPriceDollars.isNotBlank() || draft.formattedDescription.isNotBlank())
+            ) {
+                item {
+                    val estCents = draft.askingPriceDollars.trim().removePrefix("$").toDoubleOrNull()
+                        ?.let { Math.round(it * 100.0) }?.takeIf { it > 0L }
+                        ?: draft.computedValuation?.medianPriceCents
+                        ?: 0L
+                    val sourceLabel = when (draft.computedValuation?.sourceLabel) {
+                        "MANUAL_COMPS" -> stringResource(R.string.instant_source_manual)
+                        "AI_ESTIMATE" -> stringResource(R.string.instant_source_ai)
+                        null -> stringResource(R.string.instant_source_ai)
+                        else -> stringResource(R.string.instant_source_live)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.5.dp, EmeraldGain.copy(alpha = 0.65f)),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("instant_appraisal_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.instant_card_heading),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EmeraldGain,
+                                    )
+                                    Text(
+                                        text = if (estCents > 0L) formatUsdCents(estCents) else "Enter Price",
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("instant_price_text"),
+                                    )
+                                    if (draft.estimatedLowCents > 0L && draft.estimatedHighCents > 0L) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.instant_range_format,
+                                                formatUsdCents(draft.estimatedLowCents),
+                                                formatUsdCents(draft.estimatedHighCents),
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Surface(
+                                        color = EmeraldGain.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text(
+                                            text = sourceLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = EmeraldGain,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    if (draft.priceConfidence.isNotBlank()) {
+                                        Text(
+                                            text = stringResource(R.string.instant_confidence_format, draft.priceConfidence),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (draft.title.isNotBlank()) {
+                                Text(
+                                    text = draft.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                            if (draft.formattedDescription.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = draft.formattedDescription,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = if (draft.savedCardId != null) onViewCollection else onSaveToCollection,
+                                enabled = !draft.isSaving,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("instant_save_collection_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (draft.savedCardId != null) Icons.Rounded.CheckCircle
+                                    else Icons.Rounded.CollectionsBookmark,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (draft.savedCardId != null) stringResource(R.string.instant_action_view_collection)
+                                    else stringResource(R.string.instant_action_save_collection)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSavePhotoToDevice,
+                                    enabled = !draft.isSavingPhoto,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("instant_save_photo_button"),
+                                ) {
+                                    if (draft.isSavingPhoto) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.instant_action_save_photo), maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val tagsList = draft.tagsInput.split(",")
+                                            .map { it.trim() }
+                                            .filter { it.isNotBlank() }
+                                        val intent = CsvAndShareExporter.buildListingPackageShareIntent(
+                                            context = context,
+                                            title = draft.title.ifBlank { draft.characterOrPlayer },
+                                            priceCents = estCents,
+                                            condition = draft.condition.label,
+                                            description = draft.formattedDescription,
+                                            tags = tagsList,
+                                            imageLocalPath = draft.processedImage.localPath,
+                                        )
+                                        runCatching { context.startActivity(intent) }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("instant_export_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.instant_action_export), maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -809,6 +1012,13 @@ fun ScanAndListScreen(
                             }
                         }
 
+                        val eligiblePlatforms = MarketplacePlatform.entries.filter {
+                            if (draft.category == CardCategory.SPORTS) it.supportsSports else it.supportsTcg
+                        }
+                        val directSelectedCount = eligiblePlatforms.count {
+                            it.supportsDirectApi && it.code in draft.selectedPlatforms
+                        }
+
                         Button(
                             onClick = onSaveToSpreadsheet,
                             enabled = !draft.isSaving,
@@ -825,11 +1035,17 @@ fun ScanAndListScreen(
                                     strokeWidth = 2.5.dp,
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text("Uploading & Formatting Spreadsheet...")
+                                Text(stringResource(R.string.scan_action_saving))
                             } else {
                                 Icon(Icons.Rounded.Save, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Save & Auto-Format to Spreadsheet")
+                                Text(
+                                    if (directSelectedCount > 0) {
+                                        stringResource(R.string.scan_action_save_and_post, directSelectedCount)
+                                    } else {
+                                        stringResource(R.string.scan_action_save_only)
+                                    }
+                                )
                             }
                         }
 

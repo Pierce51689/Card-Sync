@@ -2,8 +2,9 @@
     <string name="app_name">CardSync</string>
     <string name="action_sign_in_google">Sign in with Google</string>
     <string name="nav_dashboard">Dashboard</string>
-    <string name="nav_inventory">Spreadsheet</string>
-    <string name="nav_scan">Scan &amp; List</string>
+    <string name="nav_collection">Collection</string>
+    <string name="nav_inventory">Sheet</string>
+    <string name="nav_scan">Scan</string>
     <string name="nav_platforms">Platforms</string>
     <string name="cd_app_logo">CardSync logo</string>
     <string name="cd_card_thumbnail">Centered trading card thumbnail on white studio background</string>
@@ -121,11 +122,19 @@
     <string name="camera_unavailable_body">This device could not start the high-resolution camera preview. You can still capture photos with your system camera.</string>
     <string name="camera_capture_error">Unable to save photo. Hold steady and try again.</string>
     <string name="camera_torch_active">Studio light on (flash off for glare-free foils)</string>
+    <string name="camera_capturing_hold_steady">Hold steady — capturing full sensor photo…</string>
+    <string name="camera_analytics_title">Camera Resolution Analytics</string>
+    <string name="camera_analytics_optimal">Optimal max-resolution pipeline active</string>
+    <string name="camera_analytics_clear">Clear Log</string>
+    <string name="camera_analytics_close">Close</string>
+    <string name="camera_analytics_log_empty">No camera events recorded yet.</string>
     <string name="scan_resolution_badge">%1$d × %2$d • Lossless HD PNG</string>
     <string name="scan_resolution_badge_with_source">%1$d × %2$d • Lossless HD PNG (from %3$s MP)</string>
     <string name="batch_editor_resolution">%1$d × %2$d • HD PNG</string>
+    <string name="batch_editor_resolution_with_source">%1$d × %2$d • HD PNG (from %3$s MP)</string>
 
     <string name="cd_camera_close">Close camera</string>
+    <string name="cd_camera_resolution_analytics">Open camera resolution analytics</string>
     <string name="cd_camera_shutter">Capture high-resolution card photo</string>
     <string name="cd_camera_flash_off">Flash off, tap to change</string>
     <string name="cd_camera_flash_auto">Flash auto, tap to change</string>
@@ -149,6 +158,8 @@
     <string name="cd_sheet_insert_formula">Insert formula template</string>
     <string name="cd_sheet_expand_editor">Expand cell editor</string>
     <string name="cd_sheet_open_url">Open URL in browser</string>
+    <string name="sheet_load_more_cards">Load Older Cards (+50)</string>
+    <string name="sheet_loading_more_cards">Loading Older Cards…</string>
 
     <!-- Multi-LLM AI Agent Dash -->
     <string name="ai_dash_title">AI Agent Dash</string>
@@ -220,11 +231,73 @@
     <string name="quick_link_fb_marketplace">FB Marketplace</string>
     <string name="cd_open_fb_marketplace">Open Facebook Marketplace in browser</string>
     <string name="quick_link_claude">Claude</string>
-    <string name="cd_open_claude_portal">Open Claude CardSync page in browser</string>
+    <string name="cd_open_claude_portal">Open Claude in browser</string>
     <string name="quick_link_grok">Grok</string>
-    <string name="cd_open_grok_portal">Open Grok CardSync page in browser</string>
+    <string name="cd_open_grok_portal">Open Grok in browser</string>
     <string name="ebay_policy_dialog_title">eBay Business Policy IDs</string>
     <string name="ebay_policy_none_found">No policies returned for EBAY_US.</string>
     <string name="ebay_policy_copied">Copied policy ID %1$s</string>
     <string name="cd_ebay_policy_copy">Copy policy ID %1$s</string>
+    <string name="scan_action_save_and_post">Save, Format &amp; Post Live (%1$d API)</string>
+    <string name="scan_action_save_only">Save &amp; Auto-Format to Spreadsheet</string>
+    <string name="scan_action_saving">Uploading, Formatting &amp; Posting…</string>
+
+    <!-- Multi-Provider Photo Sync (Google Photos, Device, iCloud, OneDrive) -->
+    <string name="photo_vault_button">Cloud &amp; Device Photos</string>
+    <string name="photo_vault_title">Cloud &amp; Device Photo Sync</string>
+    <string name="photo_vault_subtitle">Import or store studio PNGs across Google, Device, iCloud &amp; OneDrive</string>
+    <string name="photo_vault_store_heading">Store Studio PNG to %1$s</string>
+    <string name="photo_vault_no_studio_photo">Capture or select a card photo in Scan Studio or Inventory first to store its white-bg PNG.</string>
+    <string name="photo_vault_google_connect">Authorize Google Photos</string>
+    <string name="photo_vault_google_connected">Google Photos Authorized</string>
+    <string name="photo_vault_google_token_label">Google Photos OAuth Token (or use Authorize button)</string>
+    <string name="photo_vault_onedrive_token_label">OneDrive Microsoft Graph Bearer Token</string>
+    <string name="photo_vault_icloud_album_label">iCloud Shared Album Link or Token</string>
+    <string name="photo_vault_icloud_album_hint">https://www.icloud.com/sharedalbum/#B0z…</string>
+    <string name="photo_vault_browse_remote">Browse %1$s</string>
+    <string name="photo_vault_pick_files">Open %1$s / Files Picker</string>
+    <string name="photo_vault_pick_device">Pick Photos from Device Gallery</string>
+    <string name="photo_vault_save_device">Save Studio PNG to Device Photos</string>
+    <string name="photo_vault_upload_remote">Upload Studio PNG to %1$s</string>
+    <string name="photo_vault_save_saf">Save via %1$s / Files</string>
+    <string name="photo_vault_open_icloud_web">Open iCloud Photos</string>
+    <string name="photo_vault_import_scan">Import to Scan</string>
+    <string name="photo_vault_import_batch">Send to Batch (%1$d)</string>
+    <string name="photo_vault_history_heading">Synced Photo History (Firestore)</string>
+    <string name="photo_vault_history_empty">No cloud or device photo sync records yet.</string>
+    <string name="photo_vault_load_more">Load Older Records (+50)</string>
+    <string name="cd_photo_vault_close">Close photo sync</string>
+    <string name="cd_photo_vault_delete">Delete photo sync record</string>
+    <string name="cd_photo_vault_open_link">Open remote photo link</string>
+    <string name="cd_photo_vault_thumb">Cloud card photo thumbnail</string>
+
+    <!-- Instant Snap-to-Price & Collection Tab -->
+    <string name="instant_card_heading">Instant Appraisal &amp; Listing</string>
+    <string name="instant_source_ai">AI Estimate</string>
+    <string name="instant_source_live">Live Market Comps</string>
+    <string name="instant_source_manual">Manual Comps</string>
+    <string name="instant_range_format">Range: %1$s – %2$s</string>
+    <string name="instant_confidence_format">%1$s confidence</string>
+    <string name="instant_action_save_collection">Save to Collection</string>
+    <string name="instant_action_saved_collection">In Collection</string>
+    <string name="instant_action_save_photo">Save Photo</string>
+    <string name="instant_action_export">Export Listing</string>
+    <string name="instant_action_view_collection">View Collection</string>
+    <string name="collection_title">My Collection</string>
+    <string name="collection_subtitle">Studio photos, live values &amp; embedded descriptions</string>
+    <string name="collection_total_label">Total Collection Value</string>
+    <string name="collection_stat_cards">Total Cards</string>
+    <string name="collection_stat_unique">Unique</string>
+    <string name="collection_stat_average">Avg Value</string>
+    <string name="collection_stat_gain">vs Cost</string>
+    <string name="collection_search_hint">Search player, set, description, SKU…</string>
+    <string name="collection_empty_title">Your Collection is Empty</string>
+    <string name="collection_empty_body">Snap any trading card to automatically generate its white-background photo, price estimate, listing title, and description — then save it straight here.</string>
+    <string name="collection_empty_cta">Snap Your First Card</string>
+    <string name="collection_filter_empty">No cards match your search or filters.</string>
+    <string name="collection_load_more">Load More Cards</string>
+    <string name="collection_export_all">Export</string>
+    <string name="cd_collection_share_card">Share card photo, price, and description</string>
+    <string name="cd_collection_add_card">Snap a new card for collection</string>
+    <string name="cd_collection_export">Export collection workbook</string>
 </resources>

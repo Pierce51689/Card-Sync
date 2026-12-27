@@ -147,16 +147,22 @@ fun InventorySpreadsheetScreen(
     onDeleteLinkedUrl: (String) -> Unit = {},
     onNotifyMessage: (String) -> Unit = {},
     crossListingsState: UiState<List<CrossListingRecord>> = UiState.Success(emptyList()),
+    selectedCardCrossListingsState: UiState<List<CrossListingRecord>>? = null,
     crossListingCardIds: Set<String> = emptySet(),
     isBusyBatchCrossList: Boolean = false,
+    hasMoreCards: Boolean = false,
+    isLoadingMoreCards: Boolean = false,
+    onLoadMoreCards: () -> Unit = {},
     onOneClickCrossListCard: (TradingCard) -> Unit = {},
     onOneClickCrossListBatch: (List<TradingCard>) -> Unit = {},
+    onOpenPhotoVault: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val allCards = (allCardsState as? UiState.Success)?.data.orEmpty()
     val allCrossListings = (crossListingsState as? UiState.Success)?.data.orEmpty()
+    val scopedCardCrossListings = (selectedCardCrossListingsState as? UiState.Success)?.data
 
     val workbook by remember(filteredCards, sheetConfig) {
         derivedStateOf { WorkbookEvaluator.evaluate(filteredCards, sheetConfig) }
@@ -271,6 +277,9 @@ fun InventorySpreadsheetScreen(
                 isBusySheet = isBusySheet,
                 crossListingCardIds = crossListingCardIds,
                 isBusyBatchCrossList = isBusyBatchCrossList,
+                hasMoreCards = hasMoreCards,
+                isLoadingMoreCards = isLoadingMoreCards,
+                onLoadMoreCards = onLoadMoreCards,
                 onSearchChange = onSearchChange,
                 onToggleCategory = onToggleCategory,
                 onToggleTag = onToggleTag,
@@ -354,10 +363,12 @@ fun InventorySpreadsheetScreen(
                         onCrossListPlatform = { p -> onCrossListPlatform(selectedCard, p) },
                         onUpdateStatus = { s -> onUpdateStatus(selectedCard, s) },
                         onDeleteCard = { onDeleteCard(selectedCard.id) },
-                        crossListingRecords = allCrossListings.filter { it.cardId == selectedCard.id },
+                        crossListingRecords = scopedCardCrossListings
+                            ?: allCrossListings.filter { it.cardId == selectedCard.id },
                         isCrossListing = selectedCard.id in crossListingCardIds,
                         onOneClickCrossListAll = { onOneClickCrossListCard(selectedCard) },
                         onTagClick = { tag -> onToggleTag(tag) },
+                        onOpenPhotoVault = onOpenPhotoVault,
                     )
                 }
             }
@@ -375,13 +386,15 @@ fun InventorySpreadsheetScreen(
                     showDetailOnCompact = false
                     onDeleteCard(selectedCard.id)
                 },
-                crossListingRecords = allCrossListings.filter { it.cardId == selectedCard.id },
+                crossListingRecords = scopedCardCrossListings
+                    ?: allCrossListings.filter { it.cardId == selectedCard.id },
                 isCrossListing = selectedCard.id in crossListingCardIds,
                 onOneClickCrossListAll = { onOneClickCrossListCard(selectedCard) },
                 onTagClick = { tag ->
                     onToggleTag(tag)
                     showDetailOnCompact = false
                 },
+                onOpenPhotoVault = onOpenPhotoVault,
             )
         } else {
             mainContent(Modifier.fillMaxSize())
@@ -503,6 +516,9 @@ private fun SpreadsheetWorkspaceColumn(
     isBusySheet: Boolean,
     crossListingCardIds: Set<String>,
     isBusyBatchCrossList: Boolean,
+    hasMoreCards: Boolean,
+    isLoadingMoreCards: Boolean,
+    onLoadMoreCards: () -> Unit,
     onSearchChange: (String) -> Unit,
     onToggleCategory: (CardCategory?) -> Unit,
     onToggleTag: (String?) -> Unit,
@@ -922,6 +938,37 @@ private fun SpreadsheetWorkspaceColumn(
                                         onOpenUrl = onOpenUrl,
                                         onOneClickCrossList = { onOneClickCrossListCard(row.card) },
                                     )
+                                }
+                                if (hasMoreCards) {
+                                    item(key = "load_more_cards_footer") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 10.dp, horizontal = 14.dp),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onLoadMoreCards,
+                                                enabled = !isLoadingMoreCards,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.testTag("sheet_load_more_cards_button"),
+                                            ) {
+                                                if (isLoadingMoreCards) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp,
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                }
+                                                Text(
+                                                    text = stringResource(
+                                                        if (isLoadingMoreCards) R.string.sheet_loading_more_cards
+                                                        else R.string.sheet_load_more_cards
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

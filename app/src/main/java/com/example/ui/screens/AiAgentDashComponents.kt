@@ -3,7 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -367,7 +367,7 @@ internal fun AgentMessageBubble(
                     val imgPath = message.attachedImagePath
                     if (!imgPath.isNullOrBlank()) {
                         val previewUri = remember(imgPath) {
-                            if (imgPath.startsWith("/")) Uri.fromFile(File(imgPath)) else Uri.parse(imgPath)
+                            if (imgPath.startsWith("/")) File(imgPath).toUri() else imgPath.toUri()
                         }
                         AsyncImage(
                             model = previewUri,

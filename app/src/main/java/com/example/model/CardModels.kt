@@ -178,6 +178,11 @@ data class AiCardAnalysis(
     val sportOrGame: String,
     val formattedDescription: String,
     val tags: List<String>,
+    val estimatedPriceCents: Long = 0L,
+    val estimatedLowCents: Long = 0L,
+    val estimatedHighCents: Long = 0L,
+    val priceConfidence: String = "",
+    val listingTitle: String = "",
 )
 
 data class MarketValuationResult(
@@ -306,4 +311,54 @@ data class LinkedInventoryUrl(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
+
+enum class PhotoCloudProvider(
+    val code: String,
+    val displayName: String,
+    val defaultAlbum: String,
+) {
+    GOOGLE_PHOTOS("GOOGLE_PHOTOS", "Google Photos", "CardSync Studio"),
+    DEVICE_PHOTOS("DEVICE_PHOTOS", "Device Photos", "Pictures/CardSync"),
+    ICLOUD_PHOTOS("ICLOUD_PHOTOS", "iCloud Photos", "CardSync Studio"),
+    ONEDRIVE_PHOTOS("ONEDRIVE_PHOTOS", "OneDrive Photos", "Pictures/CardSync");
+
+    companion object {
+        fun fromCode(raw: String?): PhotoCloudProvider =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: DEVICE_PHOTOS
+    }
+}
+
+enum class PhotoAssetDirection(val code: String, val label: String) {
+    IMPORTED("IMPORTED", "Imported"),
+    UPLOADED("UPLOADED", "Stored"),
+    BIDIRECTIONAL("BIDIRECTIONAL", "Synced");
+
+    companion object {
+        fun fromCode(raw: String?): PhotoAssetDirection =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: IMPORTED
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PhotoCloudAsset(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val provider: String = PhotoCloudProvider.DEVICE_PHOTOS.code,
+    val direction: String = PhotoAssetDirection.UPLOADED.code,
+    val fileName: String = "",
+    val cardId: String = "",
+    val cardTitle: String = "",
+    val remoteItemId: String = "",
+    val remoteUrl: String = "",
+    val albumName: String = "",
+    val localPath: String = "",
+    val mimeType: String = "image/png",
+    val width: Long = 0L,
+    val height: Long = 0L,
+    val sizeBytes: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 

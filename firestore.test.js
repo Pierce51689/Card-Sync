@@ -342,3 +342,185 @@ test("Spreadsheet fields on TradingCard, sheetConfig, and linkedUrls enforce own
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("linkedUrls").get());
 });
 
+test("Hardened rules block /users list, orphaned priceHistory, and immutable crossListing platform", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Root /users collection listing must always be denied
+  await assertFails(aliceDb.collection("users").get());
+
+  // Orphaned priceHistory create (parent card does not exist) must fail
+  await assertFails(
+    aliceDb
+      .collection("users").doc(ALICE_UID)
+      .collection("cards").doc("missing_card")
+      .collection("priceHistory").doc("2026-12-27")
+      .set({
+        userId: ALICE_UID,
+        cardId: "missing_card",
+        dateKey: "2026-12-27",
+        medianPriceCents: 1000,
+        ebayMedianCents: 1000,
+        tcgPlayerMedianCents: 0,
+        ebaySalesCents: [1000],
+        tcgPlayerSalesCents: [],
+        sourceLabel: "LIVE_API",
+        createdAt: now,
+      })
+  );
+
+  // Atomic WriteBatch creating card + initial priceHistory together must succeed via existsAfter()
+  const batch = aliceDb.batch();
+  const batchCardRef = aliceDb.collection("users").doc(ALICE_UID).collection("cards").doc("batch_card_1");
+  const batchSnapRef = batchCardRef.collection("priceHistory").doc("2026-12-27");
+  batch.set(batchCardRef, buildValidCardPayload(ALICE_UID));
+  batch.set(batchSnapRef, {
+    userId: ALICE_UID,
+    cardId: "batch_card_1",
+    dateKey: "2026-12-27",
+    medianPriceCents: 4250,
+    ebayMedianCents: 4400,
+    tcgPlayerMedianCents: 4100,
+    ebaySalesCents: [4400],
+    tcgPlayerSalesCents: [4100],
+    sourceLabel: "LIVE_API",
+    createdAt: now,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Indexed scoped queries succeed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cards")
+      .where("listingStatus", "in", ["DRAFT", "ACTIVE"])
+      .orderBy("updatedAt", "desc")
+      .limit(50)
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cards")
+      .where("category", "==", "TCG")
+      .orderBy("updatedAt", "desc")
+      .limit(50)
+      .get()
+  );
+
+  // crossListings platform is immutable on update and scoped query succeeds
+  const listRef = aliceDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("batch_card_1_EBAY");
+  await assertSucceeds(
+    listRef.set({
+      userId: ALICE_UID,
+      cardId: "batch_card_1",
+      cardTitle: "Pikachu 60/64",
+      platform: "EBAY",
+      listedPriceCents: 4500,
+      status: "SYNCED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("crossListings")
+      .where("cardId", "==", "batch_card_1")
+      .orderBy("updatedAt", "desc")
+      .limit(25)
+      .get()
+  );
+  await assertFails(
+    listRef.update({
+      platform: "MERCARI",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("PhotoCloudAsset (/photoAssets) enforces owner isolation, provider enums, URL safety, and immutable provider", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const assetRef = aliceDb.collection("users").doc(ALICE_UID).collection("photoAssets").doc("gp_asset_1");
+  await assertSucceeds(
+    assetRef.set({
+      userId: ALICE_UID,
+      provider: "GOOGLE_PHOTOS",
+      direction: "UPLOADED",
+      fileName: "pikachu_studio.png",
+      cardId: "card_1",
+      cardTitle: "Pikachu 60/64",
+      remoteItemId: "gp_media_987",
+      remoteUrl: "https://photos.google.com/lr/photo/abc123",
+      albumName: "CardSync Studio",
+      mimeType: "image/png",
+      width: 1800,
+      height: 2520,
+      sizeBytes: 2450120,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Scoped provider query + card query + update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photoAssets")
+      .where("provider", "==", "GOOGLE_PHOTOS")
+      .orderBy("updatedAt", "desc")
+      .limit(40)
+      .get()
+  );
+  await assertSucceeds(
+    assetRef.update({
+      direction: "BIDIRECTIONAL",
+      cardId: "card_2",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Immutable provider cannot be swapped on update
+  await assertFails(
+    assetRef.update({
+      provider: "ONEDRIVE_PHOTOS",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Invalid provider enum or unsafe remoteUrl scheme rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photoAssets").doc("bad_provider").set({
+      userId: ALICE_UID,
+      provider: "DROPBOX",
+      direction: "IMPORTED",
+      fileName: "bad.jpg",
+      mimeType: "image/jpeg",
+      width: 100,
+      height: 100,
+      sizeBytes: 1024,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("photoAssets").doc("bad_url").set({
+      userId: ALICE_UID,
+      provider: "ICLOUD_PHOTOS",
+      direction: "IMPORTED",
+      fileName: "bad_url.jpg",
+      remoteUrl: "javascript:alert(1)",
+      mimeType: "image/jpeg",
+      width: 100,
+      height: 100,
+      sizeBytes: 1024,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cross-user and unauthenticated access rejected
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("photoAssets").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("photoAssets").doc("gp_asset_1").delete());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("photoAssets").get());
+
+  await assertSucceeds(assetRef.delete());
+});
+
+

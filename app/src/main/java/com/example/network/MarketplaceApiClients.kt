@@ -43,10 +43,23 @@ object ApiCredentialsConfig {
     val anthropicApiKey: String get() = BuildConfig.ANTHROPIC_API_KEY.trim()
     val xAiApiKey: String get() = BuildConfig.XAI_API_KEY.trim()
 
-    fun isConfiguredValue(value: String): Boolean =
-        value.isNotBlank() &&
-            !value.startsWith("YOUR_", ignoreCase = true) &&
-            !value.startsWith("your-", ignoreCase = true)
+    val googlePhotosAccessToken: String get() = BuildConfig.GOOGLE_PHOTOS_ACCESS_TOKEN.trim()
+    val onedriveAccessToken: String get() = BuildConfig.ONEDRIVE_ACCESS_TOKEN.trim()
+
+    fun isConfiguredValue(value: String): Boolean {
+        val trimmed = value.trim()
+        return trimmed.isNotBlank() &&
+            !trimmed.startsWith("YOUR_", ignoreCase = true) &&
+            !trimmed.startsWith("your-", ignoreCase = true) &&
+            !trimmed.endsWith("...") &&
+            trimmed != "<" &&
+            !trimmed.startsWith("<")
+    }
+
+    fun isConfiguredPolicyId(value: String): Boolean {
+        val trimmed = value.trim()
+        return isConfiguredValue(trimmed) && trimmed.none(Char::isWhitespace)
+    }
 
     fun isShopifyConfigured(): Boolean =
         isConfiguredValue(shopifyDomain) && isConfiguredValue(shopifyAccessToken)
@@ -68,6 +81,10 @@ object ApiCredentialsConfig {
     fun isAnthropicConfigured(): Boolean = isConfiguredValue(anthropicApiKey)
 
     fun isXAiConfigured(): Boolean = isConfiguredValue(xAiApiKey)
+
+    fun isGooglePhotosConfigured(): Boolean = isConfiguredValue(googlePhotosAccessToken)
+
+    fun isOnedriveConfigured(): Boolean = isConfiguredValue(onedriveAccessToken)
 
     fun isPlatformApiConfigured(platform: MarketplacePlatform): Boolean = when (platform) {
         MarketplacePlatform.SHOPIFY -> isShopifyConfigured()
@@ -250,6 +267,54 @@ data class EbayItemSaleDto(
     val lastSoldDate: String? = null,
 )
 
+@JsonClass(generateAdapter = true)
+data class EbayPolicyCategoryTypeDto(
+    val name: String = "",
+    val default: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayFulfillmentPolicyDto(
+    val fulfillmentPolicyId: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val categoryTypes: List<EbayPolicyCategoryTypeDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayFulfillmentPoliciesResponse(
+    val fulfillmentPolicies: List<EbayFulfillmentPolicyDto> = emptyList(),
+    val total: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayPaymentPolicyDto(
+    val paymentPolicyId: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val categoryTypes: List<EbayPolicyCategoryTypeDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayPaymentPoliciesResponse(
+    val paymentPolicies: List<EbayPaymentPolicyDto> = emptyList(),
+    val total: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayReturnPolicyDto(
+    val returnPolicyId: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val categoryTypes: List<EbayPolicyCategoryTypeDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayReturnPoliciesResponse(
+    val returnPolicies: List<EbayReturnPolicyDto> = emptyList(),
+    val total: Int = 0,
+)
+
 interface EbayApiService {
     @GET("buy/browse/v1/item_summary/search")
     suspend fun searchRecentListings(
@@ -288,6 +353,24 @@ interface EbayApiService {
         @Header("Authorization") bearerAuth: String,
         @Path("offerId") offerId: String,
     ): EbayPublishOfferResponse
+
+    @GET("sell/account/v1/fulfillment_policy")
+    suspend fun getFulfillmentPolicies(
+        @Header("Authorization") bearerAuth: String,
+        @Query("marketplace_id") marketplaceId: String = "EBAY_US",
+    ): EbayFulfillmentPoliciesResponse
+
+    @GET("sell/account/v1/payment_policy")
+    suspend fun getPaymentPolicies(
+        @Header("Authorization") bearerAuth: String,
+        @Query("marketplace_id") marketplaceId: String = "EBAY_US",
+    ): EbayPaymentPoliciesResponse
+
+    @GET("sell/account/v1/return_policy")
+    suspend fun getReturnPolicies(
+        @Header("Authorization") bearerAuth: String,
+        @Query("marketplace_id") marketplaceId: String = "EBAY_US",
+    ): EbayReturnPoliciesResponse
 }
 
 // --- TCGPlayer Partner & Store Inventory API DTOs & Service ---

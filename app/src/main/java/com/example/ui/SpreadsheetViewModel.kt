@@ -21,6 +21,7 @@ import com.example.network.UrlSyncResult
 import com.example.spreadsheet.BuiltInSheetColumn
 import com.example.spreadsheet.ResolvedColumn
 import com.example.spreadsheet.WorkbookEvaluator
+import com.example.util.SafeFileReader
 import com.example.vision.CardImageProcessor
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -292,28 +293,20 @@ class SpreadsheetViewModel(
             val parsed = withContext(Dispatchers.IO) {
                 runCatching {
                     val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+                    val displayName = SafeFileReader.getDisplayName(context, uri).orEmpty().lowercase(Locale.US)
                     val path = uri.toString().lowercase(Locale.US)
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val maxBytes = 16 * 1024 * 1024
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        var total = 0
-                        while (true) {
-                            val n = stream.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > maxBytes) {
-                                throw IllegalArgumentException("Selected file is larger than 16 MB.")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.toByteArray()
-                    } ?: throw IllegalStateException("Unable to read selected file.")
+                    val bytes = SafeFileReader.readBytesBounded(
+                        context = context,
+                        uri = uri,
+                        maxBytes = 16 * 1024 * 1024,
+                        preferredMimePrefixes = SafeFileReader.SPREADSHEET_MIME_PREFS,
+                    ).getOrThrow()
                     val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
-                    if (isZip || mime.contains("spreadsheetml") || path.endsWith(".xlsx")) {
+                    if (isZip || mime.contains("spreadsheetml") || displayName.endsWith(".xlsx") || path.endsWith(".xlsx")) {
                         ExcelXlsxWorkbook.readWorkbook(bytes.inputStream(), currentUserId).getOrThrow()
                     } else {
-                        CsvAndShareExporter.parseCsvToWorkbook(String(bytes, Charsets.UTF_8), currentUserId)
+                        val csvText = SafeFileReader.decodeTextBytes(bytes)
+                        CsvAndShareExporter.parseCsvToWorkbook(csvText, currentUserId)
                     }
                 }
             }
@@ -356,7 +349,7 @@ class SpreadsheetViewModel(
         if (data.customColumns.isNotEmpty() || data.variables.isNotEmpty()) {
             sheetRepository.saveSheetConfig(mergedCols.map { it.encode() }, mergedVars)
         }
-        var added = 0
+        val cardsToInsert = mutableListOf<TradingCard>()
         for (row in data.cards) {
             var card = row.card
             val imgBytes = row.embeddedImageBytes
@@ -366,11 +359,12 @@ class SpreadsheetViewModel(
                     card = card.copy(imageLocalPath = saved.first, thumbnailBase64 = saved.second)
                 }
             }
-            if (cardRepository.addCard(card).isSuccess) added++
+            cardsToInsert.add(card)
         }
-        for (link in data.linkedUrls.take(50)) {
-            sheetRepository.upsertLinkedUrl(link)
-        }
+        val added = cardRepository.addCardsBatch(cardsToInsert)
+            .map { it.size }
+            .getOrDefault(0)
+        sheetRepository.upsertLinkedUrlsBatch(data.linkedUrls.take(50))
         _bannerMessage.value = "Imported $added card(s) from $sourceLabel."
     }
 
