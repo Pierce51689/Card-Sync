@@ -14,7 +14,9 @@ import com.example.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -88,6 +90,7 @@ class CardRepository(
         emitAll(
             db.collection("users").document(userId).collection("cards")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
                 .snapshots()
                 .map { snapshot ->
@@ -124,6 +127,7 @@ class CardRepository(
         return try {
             val snap = db.collection("users").document(userId).collection("cards")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .startAfter(afterSnapshot)
                 .limit(boundedLimit)
                 .get()
@@ -140,6 +144,27 @@ class CardRepository(
                     hasMore = docs.size.toLong() >= boundedLimit,
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Reads only the server-side document count for the user's inventory so the UI can show
+     * the true total card count without downloading every document.
+     */
+    suspend fun fetchCardCount(userId: String): Result<Long> {
+        val path = "users/$userId/cards"
+        return try {
+            val count = db.collection("users").document(userId).collection("cards")
+                .count()
+                .get(AggregateSource.SERVER)
+                .await()
+                .count
+            Result.success(count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -479,13 +504,21 @@ class CardRepository(
             val crossCol = db.collection("users").document(uid).collection("crossListings")
             docPath = crossCol.path
 
-            val existingIds = crossCol
-                .whereEqualTo("cardId", card.id)
-                .get()
-                .await()
-                .documents
-                .map { it.id }
-                .toSet()
+            val existingIds = if (entries.size == 1) {
+                val singleId = "${card.id}_${entries[0].platformCode}"
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                    .take(128)
+                if (crossCol.document(singleId).get().await().exists()) setOf(singleId) else emptySet()
+            } else {
+                crossCol
+                    .whereEqualTo("cardId", card.id)
+                    .limit(MAX_CROSS_LISTINGS_PER_CARD)
+                    .get()
+                    .await()
+                    .documents
+                    .map { it.id }
+                    .toSet()
+            }
 
             val operations = mutableListOf<(WriteBatch) -> Unit>()
             val successfulPlatforms = mutableListOf<String>()
@@ -571,20 +604,34 @@ class CardRepository(
             val cardRef = userRef.collection("cards").document(cardId)
             docPath = cardRef.path
 
-            val historyRefs = cardRef.collection("priceHistory").get().await().documents.map { it.reference }
-            val crossRefs = userRef.collection("crossListings")
-                .whereEqualTo("cardId", cardId)
-                .get()
-                .await()
-                .documents
-                .map { it.reference }
-
-            val deleteOps = buildList<(WriteBatch) -> Unit> {
-                historyRefs.forEach { ref -> add { b -> b.delete(ref) } }
-                crossRefs.forEach { ref -> add { b -> b.delete(ref) } }
-                add { b -> b.delete(cardRef) }
+            // Drain subcollections in bounded pages so deletions never run unbounded reads.
+            while (true) {
+                val page = cardRef.collection("priceHistory")
+                    .limit(MAX_QUERY_LIMIT)
+                    .get()
+                    .await()
+                    .documents
+                if (page.isEmpty()) break
+                val ops: List<(WriteBatch) -> Unit> = page.map { doc -> { b: WriteBatch -> b.delete(doc.reference) } }
+                commitOperationsInBatches(ops)
+                if (page.size.toLong() < MAX_QUERY_LIMIT) break
             }
-            commitOperationsInBatches(deleteOps)
+
+            while (true) {
+                val page = userRef.collection("crossListings")
+                    .whereEqualTo("cardId", cardId)
+                    .limit(MAX_QUERY_LIMIT)
+                    .get()
+                    .await()
+                    .documents
+                if (page.isEmpty()) break
+                val ops: List<(WriteBatch) -> Unit> = page.map { doc -> { b: WriteBatch -> b.delete(doc.reference) } }
+                commitOperationsInBatches(ops)
+                if (page.size.toLong() < MAX_QUERY_LIMIT) break
+            }
+
+            // Delete the parent card last so a partial network failure leaves it visible for retry.
+            cardRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -615,6 +662,7 @@ class CardRepository(
                 var query = colRef
                     .whereIn("listingStatus", activeStatuses)
                     .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                     .limit(boundedPageSize)
                 if (cursor != null) {
                     query = query.startAfter(cursor)
@@ -756,6 +804,7 @@ class CardRepository(
         const val DEFAULT_PRICE_HISTORY_LIMIT = 90L
         const val DEFAULT_CROSS_LISTINGS_LIMIT = 100L
         private const val MAX_QUERY_LIMIT = 200L
+        private const val MAX_CROSS_LISTINGS_PER_CARD = 20L
         private const val MAX_BATCH_OPS = 450
 
         fun currentDateKey(): String =

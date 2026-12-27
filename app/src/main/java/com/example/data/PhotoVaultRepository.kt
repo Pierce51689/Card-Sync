@@ -9,6 +9,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -51,9 +52,11 @@ class PhotoVaultRepository(
         val query = if (provider != null) {
             col.whereEqualTo("provider", provider.code)
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
         } else {
             col.orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
         }
 
@@ -90,8 +93,10 @@ class PhotoVaultRepository(
             var query = if (provider != null) {
                 col.whereEqualTo("provider", provider.code)
                     .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
             } else {
                 col.orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
             }
             query = query.startAfter(afterSnapshot).limit(boundedLimit)
             val snap = query.get().await()

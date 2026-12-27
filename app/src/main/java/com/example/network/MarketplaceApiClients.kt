@@ -110,6 +110,7 @@ data class ShopifyProductRequest(
 @JsonClass(generateAdapter = true)
 data class ShopifyCreateProductDto(
     val title: String,
+    val handle: String? = null,
     @Json(name = "body_html") val bodyHtml: String,
     val vendor: String = "CardSync",
     @Json(name = "product_type") val productType: String,

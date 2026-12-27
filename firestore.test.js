@@ -121,8 +121,9 @@ test("Authenticated owner: valid TradingCard create, list, partial update, and d
 
   await assertSucceeds(cardRef.set(buildValidCardPayload(ALICE_UID)));
 
-  // Empty or populated subcollection list succeeds for owner
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("cards").get());
+  // Bounded subcollection list succeeds for owner; limits > 200 are denied
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("cards").limit(60).get());
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("cards").limit(201).get());
 
   // Partial update mirroring Kotlin TradingCardRepository.updateCardPriceAndListings
   await assertSucceeds(
@@ -317,7 +318,8 @@ test("Spreadsheet fields on TradingCard, sheetConfig, and linkedUrls enforce own
       updatedAt: now,
     })
   );
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("linkedUrls").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("linkedUrls").limit(100).get());
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("linkedUrls").get());
   await assertSucceeds(
     linkRef.update({
       lastStatus: "SYNCED",
@@ -431,6 +433,78 @@ test("Hardened rules block /users list, orphaned priceHistory, and immutable cro
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // Orphaned crossListing create (parent card does not exist) must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("missing_card_EBAY").set({
+      userId: ALICE_UID,
+      cardId: "missing_card",
+      cardTitle: "Ghost Card",
+      platform: "EBAY",
+      listedPriceCents: 1000,
+      status: "LISTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // priceHistory create with mismatched dateKey != snapshotId must fail
+  await assertFails(
+    aliceDb
+      .collection("users").doc(ALICE_UID)
+      .collection("cards").doc("batch_card_1")
+      .collection("priceHistory").doc("2026-12-26")
+      .set({
+        userId: ALICE_UID,
+        cardId: "batch_card_1",
+        dateKey: "2026-12-27",
+        medianPriceCents: 4250,
+        ebayMedianCents: 4400,
+        tcgPlayerMedianCents: 4100,
+        ebaySalesCents: [4400],
+        tcgPlayerSalesCents: [4100],
+        sourceLabel: "LIVE_API",
+        createdAt: now,
+      })
+  );
+
+  // Tie-breaker ordered query matching CardRepository.observeCardsWindow succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cards")
+      .orderBy("updatedAt", "desc")
+      .orderBy("__name__", "desc")
+      .limit(60)
+      .get()
+  );
+
+  // Server-side count() aggregation check against /cards allow list rule via emulator REST API
+  const { strict: assert } = require("node:assert");
+  const fakeJwt =
+    Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url") + "." +
+    Buffer.from(JSON.stringify({
+      user_id: ALICE_UID,
+      sub: ALICE_UID,
+      iss: `https://securetoken.google.com/${PROJECT_ID}`,
+      aud: PROJECT_ID,
+    })).toString("base64url") + ".";
+  const aggRes = await fetch(
+    `http://${emulatorHost}:${emulatorPort}/v1/projects/${PROJECT_ID}/databases/(default)/documents/users/${ALICE_UID}:runAggregationQuery`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${fakeJwt}`,
+      },
+      body: JSON.stringify({
+        structuredAggregationQuery: {
+          aggregations: [{ count: {}, alias: "card_count" }],
+          structuredQuery: { from: [{ collectionId: "cards" }] },
+        },
+      }),
+    }
+  );
+  assert.equal(aggRes.status, 200, `Expected count() aggregation 200, got ${aggRes.status}`);
+  const aggBody = await aggRes.json();
+  assert.equal(aggBody[0]?.result?.aggregateFields?.card_count?.integerValue, "1");
 });
 
 test("PhotoCloudAsset (/photoAssets) enforces owner isolation, provider enums, URL safety, and immutable provider", async () => {

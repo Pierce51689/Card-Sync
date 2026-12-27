@@ -188,7 +188,11 @@ service cloud.firestore {
       // Trading & Sports Card Inventory
       match /cards/{cardId} {
         allow get: if isOwner(userId) && isValidId(cardId);
-        allow list: if isOwner(userId);
+        // Allows limit <= 200 plus limit == null so server-side count() aggregations succeed
+        // (Firestore evaluates count() against allow list without request.query.limit set).
+        allow list: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       (request.query.limit == null || request.query.limit <= 200);
 
         allow create: if isOwner(userId) &&
                          isValidId(cardId) &&
@@ -233,13 +237,18 @@ service cloud.firestore {
         // Daily Historical Price Snapshots
         match /priceHistory/{snapshotId} {
           allow get: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
-          allow list: if isOwner(userId) && isValidId(cardId);
+          allow list: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(cardId) &&
+                         request.query.limit != null &&
+                         request.query.limit <= 200;
 
           allow create: if isOwner(userId) &&
                            isValidId(cardId) &&
                            isValidId(snapshotId) &&
                            incoming().userId == request.auth.uid &&
                            incoming().cardId == cardId &&
+                           incoming().dateKey == snapshotId &&
                            incoming().keys().hasAll([
                              'userId', 'cardId', 'dateKey', 'medianPriceCents',
                              'ebayMedianCents', 'tcgPlayerMedianCents',
@@ -272,7 +281,10 @@ service cloud.firestore {
       // Cross-Listing Records
       match /crossListings/{listingId} {
         allow get: if isOwner(userId) && isValidId(listingId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 200;
 
         allow create: if isOwner(userId) &&
                          isValidId(listingId) &&
@@ -286,7 +298,8 @@ service cloud.firestore {
                            'externalListingId', 'externalUrl', 'listedPriceCents',
                            'status', 'createdAt', 'updatedAt'
                          ]) &&
-                         isValidCrossListing(incoming());
+                         isValidCrossListing(incoming()) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/cards/$(incoming().cardId));
 
         allow update: if isOwner(userId) &&
                          isValidId(listingId) &&
@@ -306,7 +319,10 @@ service cloud.firestore {
       // Spreadsheet Workspace Config (custom columns & named variables)
       match /sheetConfig/{configId} {
         allow get: if isOwner(userId) && isValidId(configId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 200;
 
         allow create: if isOwner(userId) &&
                          isValidId(configId) &&
@@ -328,7 +344,10 @@ service cloud.firestore {
       // Linked External Storefront & Google Sheets URLs
       match /linkedUrls/{linkId} {
         allow get: if isOwner(userId) && isValidId(linkId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 200;
 
         allow create: if isOwner(userId) &&
                          isValidId(linkId) &&
@@ -363,7 +382,10 @@ service cloud.firestore {
       // Multi-Provider Cloud & Device Photo Vault Metadata (Google Photos, Device Photos, iCloud Photos, OneDrive Photos)
       match /photoAssets/{assetId} {
         allow get: if isOwner(userId) && isValidId(assetId);
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 200;
 
         allow create: if isOwner(userId) &&
                          isValidId(assetId) &&

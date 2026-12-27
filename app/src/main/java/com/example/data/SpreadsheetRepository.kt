@@ -13,6 +13,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -25,6 +26,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+data class LinkedUrlsWindow(
+    val urls: List<LinkedInventoryUrl> = emptyList(),
+    val lastSnapshot: DocumentSnapshot? = null,
+    val hasMore: Boolean = false,
+)
 
 /**
  * Firestore repository for spreadsheet inline edits, workspace config (custom columns & named
@@ -60,22 +67,28 @@ class SpreadsheetRepository(
         )
     }
 
-    fun observeLinkedUrls(
+    fun observeLinkedUrlsWindow(
         userId: String,
         limit: Long = DEFAULT_LINKED_URLS_LIMIT,
-    ): Flow<List<LinkedInventoryUrl>> = flow {
+    ): Flow<LinkedUrlsWindow> = flow {
         val path = "users/$userId/linkedUrls"
-        val boundedLimit = limit.coerceIn(1L, 200L)
+        val boundedLimit = limit.coerceIn(1L, MAX_QUERY_LIMIT)
         emitAll(
             db.collection("users").document(userId)
                 .collection("linkedUrls")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(
-                        LinkedInventoryUrl::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    val docs = snap.documents
+                    LinkedUrlsWindow(
+                        urls = snap.toObjects(
+                            LinkedInventoryUrl::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        ),
+                        lastSnapshot = docs.lastOrNull(),
+                        hasMore = docs.size.toLong() >= boundedLimit,
                     )
                 }
                 .catch { error ->
@@ -83,6 +96,46 @@ class SpreadsheetRepository(
                     throw error
                 }
         )
+    }
+
+    fun observeLinkedUrls(
+        userId: String,
+        limit: Long = DEFAULT_LINKED_URLS_LIMIT,
+    ): Flow<List<LinkedInventoryUrl>> = observeLinkedUrlsWindow(userId, limit).map { it.urls }
+
+    suspend fun fetchMoreLinkedUrls(
+        userId: String,
+        afterSnapshot: DocumentSnapshot,
+        pageSize: Long = 50L,
+    ): Result<LinkedUrlsWindow> {
+        val path = "users/$userId/linkedUrls"
+        val boundedLimit = pageSize.coerceIn(1L, MAX_QUERY_LIMIT)
+        return try {
+            val snap = db.collection("users").document(userId)
+                .collection("linkedUrls")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
+                .startAfter(afterSnapshot)
+                .limit(boundedLimit)
+                .get()
+                .await()
+            val docs = snap.documents
+            Result.success(
+                LinkedUrlsWindow(
+                    urls = snap.toObjects(
+                        LinkedInventoryUrl::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ),
+                    lastSnapshot = docs.lastOrNull(),
+                    hasMore = docs.size.toLong() >= boundedLimit,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun saveSheetConfig(
@@ -420,6 +473,7 @@ class SpreadsheetRepository(
 
     companion object {
         const val DEFAULT_LINKED_URLS_LIMIT = 100L
+        private const val MAX_QUERY_LIMIT = 200L
 
         fun isHttpOrHttps(url: String): Boolean =
             url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)

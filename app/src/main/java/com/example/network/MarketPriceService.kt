@@ -176,7 +176,7 @@ class MarketPriceService(
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .trimEnd('/')
-            val url = "https://$domain/admin/api/2024-10/products.json"
+            val url = "https://$domain/admin/api/$DEFAULT_SHOPIFY_API_VERSION/products.json"
             val response = shopifyApi.fetchProducts(
                 url = url,
                 accessToken = ApiCredentialsConfig.shopifyAccessToken,
@@ -230,11 +230,12 @@ class MarketPriceService(
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .trimEnd('/')
-            val url = "https://$domain/admin/api/2024-10/products.json"
+            val url = "https://$domain/admin/api/$DEFAULT_SHOPIFY_API_VERSION/products.json"
             val priceDollars = String.format(java.util.Locale.US, "%.2f", card.listedPriceCents / 100.0)
             val req = ShopifyProductRequest(
                 product = ShopifyCreateProductDto(
                     title = card.title,
+                    handle = slugify(card.title).ifBlank { null },
                     bodyHtml = "<p>${card.formattedDescription.htmlEncode()}</p>",
                     productType = "${card.category} - ${card.sportOrGame}",
                     tags = card.tags.joinToString(", "),
@@ -280,6 +281,14 @@ class MarketPriceService(
     }
 
     companion object {
+        const val DEFAULT_SHOPIFY_API_VERSION = "2026-10"
+
+        fun slugify(text: String): String =
+            text.lowercase(java.util.Locale.US)
+                .trim()
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+
         fun calculateMedianCents(prices: List<Long>): Long {
             val valid = prices.filter { it > 0L }.sorted()
             if (valid.isEmpty()) return 0L
