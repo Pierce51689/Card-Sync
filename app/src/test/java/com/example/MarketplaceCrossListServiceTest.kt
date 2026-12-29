@@ -38,6 +38,7 @@ import com.example.network.TcgSkusResponse
 import com.example.network.TcgStoreDto
 import com.example.network.TcgStoreInfoResponse
 import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -450,5 +451,99 @@ class MarketplaceCrossListServiceTest {
         assertTrue(ApiCredentialsConfig.isConfiguredValue("v^1.1#i^1#r^1#I^3#p^3#f^0#t^H4sI"))
         assertTrue(ApiCredentialsConfig.isConfiguredValue("sk-proj-abc123xyz"))
         assertTrue(ApiCredentialsConfig.isConfiguredValue("warehouse-us-east-1"))
+    }
+
+    @Test
+    fun `normalizedShopifyHost strips case-insensitive scheme and paths`() {
+        assertEquals("my-store.myshopify.com", ApiCredentialsConfig.normalizedShopifyHost("HTTPS://my-store.myshopify.com/admin/products"))
+        assertEquals("my-store.myshopify.com", ApiCredentialsConfig.normalizedShopifyHost("http://my-store.myshopify.com/"))
+        assertEquals("my-store.myshopify.com", ApiCredentialsConfig.normalizedShopifyHost("  my-store.myshopify.com?foo=1#bar  "))
+    }
+
+    @Test
+    fun `missing price or zero quantity blocks direct publishing instead of substituting placeholders`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val tcgApi = FakeTcgPlayerApi()
+        val mercariApi = FakeMercariApi()
+        val facebookApi = FakeFacebookApi()
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, tcgApi),
+            ebayApi = ebayApi,
+            tcgPlayerApi = tcgApi,
+            mercariApi = mercariApi,
+            facebookApi = facebookApi,
+            credentials = FakeCredentialsProvider(),
+        )
+
+        val unpricedCard = sampleTcgCard().copy(listedPriceCents = 0L, medianPriceCents = 0L)
+        val unpricedOutcomes = service.crossListToAllDirectPlatforms(
+            unpricedCard,
+            listOf(
+                MarketplacePlatform.EBAY,
+                MarketplacePlatform.TCGPLAYER,
+                MarketplacePlatform.MERCARI,
+                MarketplacePlatform.FACEBOOK_MARKETPLACE,
+            ),
+        )
+        assertTrue(unpricedOutcomes.all { !it.success && it.status == "ERROR" && it.message.contains("price") })
+        assertEquals(null, ebayApi.lastPutSku)
+        assertEquals(null, tcgApi.lastUpdatedSkuId)
+        assertEquals(null, mercariApi.lastRequest)
+        assertEquals(null, facebookApi.lastRequest)
+
+        val soldOutCard = sampleTcgCard().copy(quantity = 0L)
+        val ebaySoldOut = service.crossListSingle(soldOutCard, MarketplacePlatform.EBAY)
+        val tcgSoldOut = service.crossListSingle(soldOutCard, MarketplacePlatform.TCGPLAYER)
+        val mercariSoldOut = service.crossListSingle(soldOutCard, MarketplacePlatform.MERCARI)
+        assertFalse(ebaySoldOut.success)
+        assertTrue(ebaySoldOut.message.contains("quantity is 0"))
+        assertFalse(tcgSoldOut.success)
+        assertFalse(mercariSoldOut.success)
+    }
+
+    @Test
+    fun `http 401 surfaces token expired message and blank ebay listing id fails cleanly`() = runTest {
+        val unauthorizedMercari = object : MercariApiService {
+            override suspend fun createListing(
+                bearerAuth: String,
+                body: MercariCreateListingRequest,
+            ): MercariCreateListingResponse {
+                throw retrofit2.HttpException(
+                    retrofit2.Response.error<MercariCreateListingResponse>(
+                        401,
+                        "{}".toResponseBody(null),
+                    )
+                )
+            }
+        }
+        val blankIdEbay = object : EbayApiService by FakeEbayApi() {
+            override suspend fun createOffer(
+                bearerAuth: String,
+                contentLanguage: String,
+                body: EbayCreateOfferRequest,
+            ) = EbayCreateOfferResponse(offerId = "")
+
+            override suspend fun publishOffer(
+                bearerAuth: String,
+                offerId: String,
+            ) = EbayPublishOfferResponse(listingId = "")
+        }
+
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(blankIdEbay, FakeTcgPlayerApi()),
+            ebayApi = blankIdEbay,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = unauthorizedMercari,
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(),
+        )
+
+        val mercariOutcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.MERCARI)
+        assertFalse(mercariOutcome.success)
+        assertTrue("Expected token expired guidance, got: ${mercariOutcome.message}", mercariOutcome.message.contains("token expired"))
+
+        val ebayOutcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.EBAY)
+        assertFalse(ebayOutcome.success)
+        assertTrue("Expected missing ID error, got: ${ebayOutcome.message}", ebayOutcome.message.contains("listing or offer ID"))
     }
 }

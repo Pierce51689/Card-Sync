@@ -385,10 +385,6 @@ private fun AuthenticatedAppShell(
         val useNavRail = maxWidth >= 680.dp
         val dockAiDash = maxWidth >= 960.dp
 
-        if (showAiDash && !dockAiDash) {
-            BackHandler { showAiDash = false }
-        }
-
         val renderAiPanel: @Composable (Modifier) -> Unit = { panelModifier ->
             AiAgentDashPanel(
                 state = agentState,
@@ -779,6 +775,10 @@ private fun AuthenticatedAppShell(
                         ) {
                             renderAiPanel(Modifier.fillMaxSize())
                         }
+                    }
+                    // Registered after underlying screen BackHandlers so Back closes the top-most drawer first.
+                    if (showAiDash) {
+                        BackHandler { showAiDash = false }
                     }
                 }
             }

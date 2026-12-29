@@ -61,8 +61,18 @@ object ApiCredentialsConfig {
         return isConfiguredValue(trimmed) && trimmed.none(Char::isWhitespace)
     }
 
+    fun normalizedShopifyHost(raw: String = shopifyDomain): String {
+        val trimmed = raw.trim()
+        val withoutScheme = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed.substring(8)
+            trimmed.startsWith("http://", ignoreCase = true) -> trimmed.substring(7)
+            else -> trimmed
+        }
+        return withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#').trimEnd('/')
+    }
+
     fun isShopifyConfigured(): Boolean =
-        isConfiguredValue(shopifyDomain) && isConfiguredValue(shopifyAccessToken)
+        isConfiguredValue(normalizedShopifyHost(shopifyDomain)) && isConfiguredValue(shopifyAccessToken)
 
     fun isEbayConfigured(): Boolean =
         isConfiguredValue(ebayOAuthToken)

@@ -341,7 +341,11 @@ internal fun dispatchExtraFunction(
     "MONTH" -> unaryDouble(args, state) { SheetValue.ofBigDecimal(BigDecimal(excelSerialToCalendar(it.toInt()).get(Calendar.MONTH) + 1)) }
     "DAY" -> dateField(args, state, Calendar.DAY_OF_MONTH)
     "WEEKDAY" -> dateField(args, state, Calendar.DAY_OF_WEEK)
-    "DAYS" -> binaryDouble(args, state) { end, start -> SheetValue.ofBigDecimal(BigDecimal((end - start).roundToLong())) }
+    "DAYS" -> binaryDouble(args, state) { end, start ->
+        val diff = end - start
+        if (!diff.isFinite()) SheetValue.ErrorVal("#NUM!")
+        else SheetValue.ofBigDecimal(BigDecimal(diff.roundToLong()))
+    }
     "EDATE" -> binaryDouble(args, state) { serial, months ->
         val cal = excelSerialToCalendar(serial.toInt())
         cal.add(Calendar.MONTH, months.toInt())

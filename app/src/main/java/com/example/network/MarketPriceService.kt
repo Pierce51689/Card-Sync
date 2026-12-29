@@ -49,7 +49,10 @@ class MarketPriceService(
                         limit = ebayNeeded,
                     )
                     ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
-                        val cents = summary.price?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
+                        val cents = summary.price?.value?.toDoubleOrNull()
+                            ?.takeIf { it.isFinite() && it > 0.0 }
+                            ?.times(100.0)
+                            ?.roundToLong()
                         if (cents != null && cents > 0L) ebaySales.add(cents)
                     }
                     if (ebaySales.isNotEmpty()) {
@@ -82,7 +85,7 @@ class MarketPriceService(
                         )
                         pricing.results.forEach { p ->
                             val market = listOfNotNull(p.marketPrice, p.midPrice, p.lowPrice)
-                                .firstOrNull { it > 0.0 }
+                                .firstOrNull { it.isFinite() && it > 0.0 }
                             val cents = market?.times(100.0)?.roundToLong()
                             if (cents != null && cents > 0L) tcgSales.add(cents)
                         }
@@ -180,10 +183,7 @@ class MarketPriceService(
             )
         }
         try {
-            val domain = ApiCredentialsConfig.shopifyDomain
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .trimEnd('/')
+            val domain = ApiCredentialsConfig.normalizedShopifyHost()
             val url = "https://$domain/admin/api/$DEFAULT_SHOPIFY_API_VERSION/products.json"
             val response = shopifyApi.fetchProducts(
                 url = url,
@@ -191,7 +191,10 @@ class MarketPriceService(
             )
             val mapped = response.products.map { dto ->
                 val variant = dto.variants.firstOrNull()
-                val priceCents = variant?.price?.toDoubleOrNull()?.times(100.0)?.roundToLong() ?: 0L
+                val priceCents = variant?.price?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it >= 0.0 }
+                    ?.times(100.0)
+                    ?.roundToLong() ?: 0L
                 val tags = dto.tags.orEmpty()
                     .split(",")
                     .map { it.trim().lowercase() }
@@ -240,12 +243,14 @@ class MarketPriceService(
             )
         }
         try {
-            val domain = ApiCredentialsConfig.shopifyDomain
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .trimEnd('/')
+            val effectiveCents = card.listedPriceCents.takeIf { it > 0L }
+                ?: card.medianPriceCents.takeIf { it > 0L }
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Set a valid asking or market price greater than $0.00 before publishing to Shopify.")
+                )
+            val domain = ApiCredentialsConfig.normalizedShopifyHost()
             val url = "https://$domain/admin/api/$DEFAULT_SHOPIFY_API_VERSION/products.json"
-            val priceDollars = String.format(java.util.Locale.US, "%.2f", card.listedPriceCents / 100.0)
+            val priceDollars = String.format(java.util.Locale.US, "%.2f", effectiveCents / 100.0)
             val req = ShopifyProductRequest(
                 product = ShopifyCreateProductDto(
                     title = card.title,
@@ -263,8 +268,13 @@ class MarketPriceService(
                 )
             )
             val created = shopifyApi.createProduct(url, ApiCredentialsConfig.shopifyAccessToken, req)
-            val remoteId = created.product?.id?.toString() ?: "synced"
-            Result.success(remoteId)
+            val createdId = created.product?.id ?: 0L
+            if (createdId <= 0L) {
+                return@withContext Result.failure(
+                    IllegalStateException("Shopify did not return a created product ID. Verify store permissions and retry.")
+                )
+            }
+            Result.success(createdId.toString())
         } catch (e: CancellationException) {
             throw e
         } catch (e: JsonEncodingException) {
@@ -290,7 +300,10 @@ class MarketPriceService(
                 query = query,
                 limit = limit,
             ).itemSales.mapNotNull { sale ->
-                sale.lastSoldPrice?.value?.toDoubleOrNull()?.times(100.0)?.roundToLong()
+                sale.lastSoldPrice?.value?.toDoubleOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.times(100.0)
+                    ?.roundToLong()
             }.filter { it > 0L }.take(limit)
         } catch (e: CancellationException) {
             throw e

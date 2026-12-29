@@ -295,7 +295,7 @@ object BatchPhotoStager {
             if (uri.scheme == "file") {
                 val file = uri.path?.let(::File) ?: return
                 val cacheRoot = context.cacheDir.canonicalPath
-                if (file.canonicalPath.startsWith(cacheRoot) && file.exists()) {
+                if (file.canonicalPath.startsWith(cacheRoot + File.separator) && file.exists()) {
                     file.delete()
                 }
             }

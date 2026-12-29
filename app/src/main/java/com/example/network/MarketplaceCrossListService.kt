@@ -5,14 +5,16 @@ import com.example.model.CardCategory
 import com.example.model.CardCondition
 import com.example.model.MarketplacePlatform
 import com.example.model.TradingCard
+import com.squareup.moshi.JsonDataException
+import com.squareup.moshi.JsonEncodingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private const val TAG = "MarketplaceCrossList"
 
@@ -134,7 +136,7 @@ class MarketplaceCrossListService(
                     success = true,
                     status = "SYNCED",
                     externalListingId = remoteId,
-                    externalUrl = "https://${ApiCredentialsConfig.shopifyDomain.removePrefix("https://").removePrefix("http://").trimEnd('/')}/admin/products/$remoteId",
+                    externalUrl = "https://${ApiCredentialsConfig.normalizedShopifyHost()}/admin/products/$remoteId",
                     message = "Published to Shopify (#$remoteId)",
                 )
             },
@@ -166,12 +168,16 @@ class MarketplaceCrossListService(
                 message = "Set EBAY_MERCHANT_LOCATION_KEY in AI Studio Secrets before publishing an eBay offer.",
             )
         }
+        val priceCents = effectivePriceCents(card)
+            ?: return missingPriceOutcome(MarketplacePlatform.EBAY)
+        if (card.quantity <= 0L) {
+            return outOfStockOutcome(MarketplacePlatform.EBAY)
+        }
         return try {
             val bearer = "Bearer ${credentials.ebayToken}"
             val sku = sanitizedSku(card)
-            val priceCents = effectivePriceCents(card)
             val priceString = String.format(Locale.US, "%.2f", priceCents / 100.0)
-            val qty = card.quantity.toInt().coerceAtLeast(1)
+            val qty = card.quantity.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             val isSports = card.category.equals(CardCategory.SPORTS.label, ignoreCase = true)
 
             val inventoryReq = EbayInventoryItemRequest(
@@ -186,7 +192,7 @@ class MarketplaceCrossListService(
                     aspects = buildMap {
                         put("Card Name", listOf(card.characterOrPlayer.ifBlank { card.title }.take(65)))
                         put("Set", listOf(card.cardSet.ifBlank { "Base Set" }.take(65)))
-                        put("Year Manufactured", listOf(card.releaseYear.toString()))
+                        if (card.releaseYear > 0L) put("Year Manufactured", listOf(card.releaseYear.toString()))
                         if (card.cardNumber.isNotBlank()) put("Card Number", listOf(card.cardNumber.take(65)))
                         put("Game/Sport", listOf(card.sportOrGame.ifBlank { card.category }.take(65)))
                     },
@@ -262,7 +268,15 @@ class MarketplaceCrossListService(
             )
 
             val published = ebayApi.publishOffer(bearerAuth = bearer, offerId = offer.offerId)
-            val listingId = published.listingId.ifBlank { offer.offerId }
+            val listingId = published.listingId.ifBlank { offer.offerId }.trim()
+            if (listingId.isBlank()) {
+                return CrossListOutcome(
+                    platform = MarketplacePlatform.EBAY,
+                    success = false,
+                    status = "ERROR",
+                    message = "eBay did not return a listing or offer ID. Verify Seller Hub and retry.",
+                )
+            }
             CrossListOutcome(
                 platform = MarketplacePlatform.EBAY,
                 success = true,
@@ -274,12 +288,12 @@ class MarketplaceCrossListService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "eBay cross-list failed", e)
+            logError("eBay cross-list failed", e)
             CrossListOutcome(
                 platform = MarketplacePlatform.EBAY,
                 success = false,
                 status = "ERROR",
-                message = e.localizedMessage ?: "eBay API listing failed.",
+                message = formatMarketplaceError("eBay", e),
             )
         }
     }
@@ -347,9 +361,9 @@ class MarketplaceCrossListService(
             val paymentRes = paymentDeferred.await()
             val returnRes = returnDeferred.await()
 
-            fulfillmentRes.exceptionOrNull()?.let { errors.add("Fulfillment: ${it.localizedMessage ?: "failed"}") }
-            paymentRes.exceptionOrNull()?.let { errors.add("Payment: ${it.localizedMessage ?: "failed"}") }
-            returnRes.exceptionOrNull()?.let { errors.add("Return: ${it.localizedMessage ?: "failed"}") }
+            fulfillmentRes.exceptionOrNull()?.let { errors.add("Fulfillment: ${formatMarketplaceError("eBay", it)}") }
+            paymentRes.exceptionOrNull()?.let { errors.add("Payment: ${formatMarketplaceError("eBay", it)}") }
+            returnRes.exceptionOrNull()?.let { errors.add("Return: ${formatMarketplaceError("eBay", it)}") }
 
             if (errors.size == 3) {
                 Result.failure(IllegalStateException(errors.joinToString(" • ")))
@@ -375,7 +389,7 @@ class MarketplaceCrossListService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to auto-resolve eBay business policy ID", e)
+            logWarn("Unable to auto-resolve eBay business policy ID", e)
             null
         }
     }
@@ -396,6 +410,11 @@ class MarketplaceCrossListService(
                 status = "ERROR",
                 message = "Set TCGPLAYER_BEARER_TOKEN in AI Studio Secrets for 1-click TCGPlayer cross-listing.",
             )
+        }
+        val priceCents = effectivePriceCents(card)
+            ?: return missingPriceOutcome(MarketplacePlatform.TCGPLAYER)
+        if (card.quantity <= 0L) {
+            return outOfStockOutcome(MarketplacePlatform.TCGPLAYER)
         }
         return try {
             val bearer = "Bearer ${credentials.tcgPlayerToken}"
@@ -443,8 +462,8 @@ class MarketplaceCrossListService(
                 )
             }
 
-            val priceDollars = (effectivePriceCents(card) / 100.0)
-            val qty = card.quantity.toInt().coerceAtLeast(1)
+            val priceDollars = priceCents / 100.0
+            val qty = card.quantity.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             val updateRes = tcgPlayerApi.updateStoreSkuInventory(
                 bearerAuth = bearer,
                 storeKey = storeKey,
@@ -475,12 +494,12 @@ class MarketplaceCrossListService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "TCGPlayer cross-list failed", e)
+            logError("TCGPlayer cross-list failed", e)
             CrossListOutcome(
                 platform = MarketplacePlatform.TCGPLAYER,
                 success = false,
                 status = "ERROR",
-                message = e.localizedMessage ?: "TCGPlayer API listing failed.",
+                message = formatMarketplaceError("TCGPlayer", e),
             )
         }
     }
@@ -494,9 +513,14 @@ class MarketplaceCrossListService(
                 message = "Set MERCARI_ACCESS_TOKEN in AI Studio Secrets for 1-click Mercari cross-listing.",
             )
         }
+        val priceCents = effectivePriceCents(card)
+            ?: return missingPriceOutcome(MarketplacePlatform.MERCARI)
+        if (card.quantity <= 0L) {
+            return outOfStockOutcome(MarketplacePlatform.MERCARI)
+        }
         return try {
             val bearer = "Bearer ${credentials.mercariToken}"
-            val wholeDollars = ((effectivePriceCents(card) + 50L) / 100L).toInt().coerceAtLeast(1)
+            val wholeDollars = ((priceCents + 50L) / 100L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             val isSports = card.category.equals(CardCategory.SPORTS.label, ignoreCase = true)
             val req = MercariCreateListingRequest(
                 name = card.title.take(80),
@@ -505,7 +529,7 @@ class MarketplaceCrossListService(
                 conditionId = mapToMercariConditionId(CardCondition.fromLabel(card.condition)),
                 categoryId = if (isSports) 1369 else 1370,
                 sku = sanitizedSku(card),
-                quantity = card.quantity.toInt().coerceAtLeast(1),
+                quantity = card.quantity.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
                 tags = card.tags.take(3),
             )
             val res = mercariApi.createListing(bearerAuth = bearer, body = req)
@@ -524,12 +548,12 @@ class MarketplaceCrossListService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Mercari cross-list failed", e)
+            logError("Mercari cross-list failed", e)
             CrossListOutcome(
                 platform = MarketplacePlatform.MERCARI,
                 success = false,
                 status = "ERROR",
-                message = e.localizedMessage ?: "Mercari API listing failed.",
+                message = formatMarketplaceError("Mercari", e),
             )
         }
     }
@@ -543,15 +567,14 @@ class MarketplaceCrossListService(
                 message = "Set FACEBOOK_ACCESS_TOKEN & FACEBOOK_CATALOG_ID in AI Studio Secrets for 1-click Facebook Marketplace cross-listing.",
             )
         }
+        val rawPriceCents = effectivePriceCents(card)
+            ?: return missingPriceOutcome(MarketplacePlatform.FACEBOOK_MARKETPLACE)
         return try {
             val bearer = "Bearer ${credentials.facebookToken}"
-            val priceCents = effectivePriceCents(card).toInt().coerceAtLeast(100)
+            val priceCents = rawPriceCents.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             val sku = sanitizedSku(card)
             val fallbackUrl = if (credentials.isShopifyConfigured) {
-                val domain = ApiCredentialsConfig.shopifyDomain
-                    .removePrefix("https://")
-                    .removePrefix("http://")
-                    .trimEnd('/')
+                val domain = ApiCredentialsConfig.normalizedShopifyHost()
                 "https://$domain/products/$sku"
             } else {
                 MarketplacePlatform.FACEBOOK_MARKETPLACE.webUrl
@@ -585,20 +608,66 @@ class MarketplaceCrossListService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Facebook Marketplace cross-list failed", e)
+            logError("Facebook Marketplace cross-list failed", e)
             CrossListOutcome(
                 platform = MarketplacePlatform.FACEBOOK_MARKETPLACE,
                 success = false,
                 status = "ERROR",
-                message = e.localizedMessage ?: "Facebook Marketplace API listing failed.",
+                message = formatMarketplaceError("Facebook Marketplace", e),
             )
         }
     }
 
-    private fun effectivePriceCents(card: TradingCard): Long =
+    private fun effectivePriceCents(card: TradingCard): Long? =
         card.listedPriceCents.takeIf { it > 0L }
             ?: card.medianPriceCents.takeIf { it > 0L }
-            ?: 100L
+
+    private fun missingPriceOutcome(platform: MarketplacePlatform): CrossListOutcome =
+        CrossListOutcome(
+            platform = platform,
+            success = false,
+            status = "ERROR",
+            message = "Set a valid asking or market price greater than $0.00 before publishing to ${platform.displayName}.",
+        )
+
+    private fun outOfStockOutcome(platform: MarketplacePlatform): CrossListOutcome =
+        CrossListOutcome(
+            platform = platform,
+            success = false,
+            status = "ERROR",
+            message = "Card quantity is 0 (out of stock). Update quantity before publishing to ${platform.displayName}.",
+        )
+
+    private fun formatMarketplaceError(platformName: String, error: Throwable): String = when (error) {
+        is JsonEncodingException ->
+            "$platformName returned an invalid non-JSON response. Verify your API credentials and endpoint."
+        is JsonDataException ->
+            "$platformName returned an unexpected response format. Verify your API credentials and endpoint."
+        is HttpException -> when (error.code()) {
+            401, 403 -> "$platformName token expired or rejected (HTTP ${error.code()}). Reconnect or update credentials in AI Studio Secrets."
+            404 -> "$platformName resource not found (HTTP 404). Verify store/catalog IDs and try again."
+            429 -> "$platformName rate limit reached (HTTP 429). Wait a moment and retry."
+            in 500..599 -> "$platformName service is temporarily unavailable (HTTP ${error.code()}). Retry shortly."
+            else -> "$platformName API rejected the request (HTTP ${error.code()})."
+        }
+        else -> error.localizedMessage ?: "$platformName API listing failed."
+    }
+
+    private fun logError(message: String, error: Throwable) {
+        try {
+            Log.e(TAG, message, error)
+        } catch (_: RuntimeException) {
+            // android.util.Log is stubbed in pure JVM unit tests.
+        }
+    }
+
+    private fun logWarn(message: String, error: Throwable) {
+        try {
+            Log.w(TAG, message, error)
+        } catch (_: RuntimeException) {
+            // android.util.Log is stubbed in pure JVM unit tests.
+        }
+    }
 
     private fun sanitizedSku(card: TradingCard): String {
         val raw = card.sku.ifBlank { "CS-${card.id.ifBlank { card.releaseYear.toString() }}" }

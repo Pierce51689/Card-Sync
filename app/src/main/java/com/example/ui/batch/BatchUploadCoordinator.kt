@@ -306,7 +306,10 @@ class BatchUploadCoordinator(
                 editingItemId = if (state.editingItemId == itemId) null else state.editingItemId,
             )
         }
-        removed?.let { onSourceDiscarded(it.sourceUriString) }
+        removed?.let {
+            onSourceDiscarded(it.sourceUriString)
+            if (it.backSourceUriString.isNotBlank()) onSourceDiscarded(it.backSourceUriString)
+        }
     }
 
     fun clearPublishedItems() {
@@ -320,7 +323,10 @@ class BatchUploadCoordinator(
                 activeFilter = if (state.activeFilter == BatchFilter.PUBLISHED) BatchFilter.ALL else state.activeFilter,
             )
         }
-        published.forEach { onSourceDiscarded(it.sourceUriString) }
+        published.forEach {
+            onSourceDiscarded(it.sourceUriString)
+            if (it.backSourceUriString.isNotBlank()) onSourceDiscarded(it.backSourceUriString)
+        }
     }
 
     fun clearAllItems() {
@@ -335,7 +341,10 @@ class BatchUploadCoordinator(
                 rapidSnapEnabled = state.rapidSnapEnabled,
             )
         }
-        existing.forEach { onSourceDiscarded(it.sourceUriString) }
+        existing.forEach {
+            onSourceDiscarded(it.sourceUriString)
+            if (it.backSourceUriString.isNotBlank()) onSourceDiscarded(it.backSourceUriString)
+        }
     }
 
     fun openItemEditor(itemId: String?) {
@@ -374,7 +383,7 @@ class BatchUploadCoordinator(
     fun applyQuickPriceToSelected(priceDollarsRaw: String, overwriteExisting: Boolean) {
         val cleaned = priceDollarsRaw.trim().removePrefix("$").replace(",", "")
         val parsed = cleaned.toDoubleOrNull()
-        if (parsed == null || parsed <= 0.0) {
+        if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
             setBanner("Enter a valid price greater than $0.00.")
             return
         }
