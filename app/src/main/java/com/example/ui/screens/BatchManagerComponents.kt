@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -762,12 +763,14 @@ fun BatchStickyPublishBar(
                                 state.publishCompletedCount,
                                 state.publishTotalCount,
                             )
-                            state.isAllPublished -> stringResource(
-                                R.string.batch_bottom_all_published,
+                            state.isAllPublished -> pluralStringResource(
+                                R.plurals.batch_bottom_all_published,
+                                state.publishedCount,
                                 state.publishedCount,
                             )
-                            else -> stringResource(
-                                R.string.batch_bottom_selected,
+                            else -> pluralStringResource(
+                                R.plurals.batch_bottom_selected,
+                                state.readyCount,
                                 state.selectedReadyCount,
                                 state.readyCount,
                             )
@@ -777,8 +780,9 @@ fun BatchStickyPublishBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = stringResource(
-                            R.string.batch_bottom_total,
+                        text = pluralStringResource(
+                            R.plurals.batch_bottom_total,
+                            state.selectedPlatforms.size,
                             formatUsdCents(state.selectedEstimatedTotalCents),
                             state.selectedPlatforms.size,
                         ),

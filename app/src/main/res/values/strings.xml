@@ -52,9 +52,18 @@
     <string name="batch_step_3">3. Review &amp; Publish</string>
     <string name="batch_filter_empty">No cards match this filter.</string>
     <string name="batch_subtitle_idle">Parallel studio crop, AI ID &amp; cross-list</string>
-    <string name="batch_subtitle_counts">%1$d cards • %2$d ready</string>
-    <string name="batch_subtitle_processing">%1$d processing • %2$d ready</string>
-    <string name="batch_subtitle_published">%1$d published</string>
+    <plurals name="batch_subtitle_counts">
+        <item quantity="one">%1$d card • %2$d ready</item>
+        <item quantity="other">%1$d cards • %2$d ready</item>
+    </plurals>
+    <plurals name="batch_subtitle_processing">
+        <item quantity="one">%1$d card processing • %2$d ready</item>
+        <item quantity="other">%1$d cards processing • %2$d ready</item>
+    </plurals>
+    <plurals name="batch_subtitle_published">
+        <item quantity="one">%1$d card published</item>
+        <item quantity="other">%1$d cards published</item>
+    </plurals>
     <string name="batch_stage_queued">Queued</string>
     <string name="batch_stage_bg">Removing BG…</string>
     <string name="batch_stage_ai">AI Identifying…</string>
@@ -68,13 +77,25 @@
     <string name="batch_placeholder_identifying">Identifying card…</string>
     <string name="batch_placeholder_waiting">Waiting in parallel queue</string>
     <string name="batch_telemetry_summary">BG %1$d • AI %2$d • Ready %3$d/%4$d</string>
-    <string name="batch_bottom_selected">%1$d of %2$d ready selected</string>
-    <string name="batch_bottom_all_published">All %1$d cards saved to inventory</string>
-    <string name="batch_bottom_total">Est. %1$s • %2$d platforms</string>
+    <plurals name="batch_bottom_selected">
+        <item quantity="one">%1$d of %2$d ready card selected</item>
+        <item quantity="other">%1$d of %2$d ready cards selected</item>
+    </plurals>
+    <plurals name="batch_bottom_all_published">
+        <item quantity="one">All %1$d card saved to inventory</item>
+        <item quantity="other">All %1$d cards saved to inventory</item>
+    </plurals>
+    <plurals name="batch_bottom_total">
+        <item quantity="one">Est. %1$s • %2$d platform</item>
+        <item quantity="other">Est. %1$s • %2$d platforms</item>
+    </plurals>
     <string name="batch_clear_dialog_title">Clear current batch?</string>
     <string name="batch_clear_dialog_body">Unpublished cards will be removed from this queue and any active processing will stop. Cards already published stay safely in your spreadsheet.</string>
     <string name="batch_quick_price_title">Set Ask Price on Selected</string>
-    <string name="batch_quick_price_hint">Apply a flat asking price across %1$d selected ready card(s).</string>
+    <plurals name="batch_quick_price_hint">
+        <item quantity="one">Apply a flat asking price across %1$d selected ready card.</item>
+        <item quantity="other">Apply a flat asking price across %1$d selected ready cards.</item>
+    </plurals>
     <string name="batch_quick_price_label">Asking Price ($)</string>
     <string name="batch_quick_price_overwrite">Overwrite cards that already have a price</string>
     <string name="batch_editor_title">Review &amp; Edit Card</string>

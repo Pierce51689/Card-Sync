@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,9 +248,9 @@ fun BatchManagerScreen(
 
     val topSubtitle = when {
         state.totalCount == 0 -> stringResource(R.string.batch_subtitle_idle)
-        state.inFlightCount > 0 -> stringResource(R.string.batch_subtitle_processing, state.inFlightCount, state.readyCount)
-        state.isAllPublished -> stringResource(R.string.batch_subtitle_published, state.publishedCount)
-        else -> stringResource(R.string.batch_subtitle_counts, state.totalCount, state.readyCount)
+        state.inFlightCount > 0 -> pluralStringResource(R.plurals.batch_subtitle_processing, state.inFlightCount, state.inFlightCount, state.readyCount)
+        state.isAllPublished -> pluralStringResource(R.plurals.batch_subtitle_published, state.publishedCount, state.publishedCount)
+        else -> pluralStringResource(R.plurals.batch_subtitle_counts, state.totalCount, state.totalCount, state.readyCount)
     }
 
     Column(

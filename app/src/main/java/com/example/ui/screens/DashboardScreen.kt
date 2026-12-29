@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -429,17 +430,20 @@ private fun BatchManagerDashboardCard(
                                         batchState.publishCompletedCount,
                                         batchState.publishTotalCount,
                                     )
-                                    batchState.inFlightCount > 0 -> stringResource(
-                                        R.string.batch_subtitle_processing,
+                                    batchState.inFlightCount > 0 -> pluralStringResource(
+                                        R.plurals.batch_subtitle_processing,
+                                        batchState.inFlightCount,
                                         batchState.inFlightCount,
                                         batchState.readyCount,
                                     )
-                                    batchState.isAllPublished -> stringResource(
-                                        R.string.batch_subtitle_published,
+                                    batchState.isAllPublished -> pluralStringResource(
+                                        R.plurals.batch_subtitle_published,
+                                        batchState.publishedCount,
                                         batchState.publishedCount,
                                     )
-                                    else -> stringResource(
-                                        R.string.batch_subtitle_counts,
+                                    else -> pluralStringResource(
+                                        R.plurals.batch_subtitle_counts,
+                                        batchState.totalCount,
                                         batchState.totalCount,
                                         batchState.readyCount,
                                     )
