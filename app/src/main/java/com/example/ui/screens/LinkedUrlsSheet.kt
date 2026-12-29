@@ -73,6 +73,9 @@ fun LinkedUrlsTrackerDialog(
     onAddUrl: (label: String, url: String, qty: Long, priceCents: Long, notes: String) -> Unit,
     onSyncUrl: (LinkedInventoryUrl, importCsv: Boolean) -> Unit,
     onDeleteUrl: (String) -> Unit,
+    hasMoreUrls: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
@@ -296,6 +299,27 @@ fun LinkedUrlsTrackerDialog(
                                                 tint = MaterialTheme.colorScheme.error,
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+                        if (hasMoreUrls) {
+                            item(key = "load_more_linked_urls") {
+                                OutlinedButton(
+                                    onClick = onLoadMore,
+                                    enabled = !isLoadingMore,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("load_more_linked_urls_button"),
+                                ) {
+                                    if (isLoadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Loading more URLs...")
+                                    } else {
+                                        Text("Load More URLs")
                                     }
                                 }
                             }

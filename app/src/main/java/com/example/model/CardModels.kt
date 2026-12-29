@@ -183,6 +183,13 @@ data class AiCardAnalysis(
     val estimatedHighCents: Long = 0L,
     val priceConfidence: String = "",
     val listingTitle: String = "",
+    val variant: String = "",
+    val rarity: String = "",
+    val language: String = "English",
+    val gradingCompany: String = "Raw",
+    val gradeScore: String = "",
+    val team: String = "",
+    val isRookieOrAuto: Boolean = false,
 )
 
 data class MarketValuationResult(

@@ -11,6 +11,8 @@ import android.util.Base64
 import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
+import com.example.listing.ListingExpertRules
+import com.example.model.BatchCardItem
 import com.example.model.LinkedInventoryUrl
 import com.example.model.MarketplacePlatform
 import com.example.model.SheetColumnFormat
@@ -50,6 +52,7 @@ object CsvAndShareExporter {
             type = MIME_XLSX
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "CardSync Workbook (${cards.size} cards)")
+            clipData = ClipData.newRawUri("CardSync Workbook", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         Intent.createChooser(intent, "Open in Excel / Google Sheets (.xlsx)")
@@ -89,6 +92,7 @@ object CsvAndShareExporter {
             type = "text/csv"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "CardSync Inventory Spreadsheet (${cards.size} cards)")
+            clipData = ClipData.newRawUri("CardSync Inventory CSV", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         Intent.createChooser(intent, "Export Inventory Spreadsheet (CSV)")
@@ -319,6 +323,7 @@ object CsvAndShareExporter {
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imgFile)
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("${platform.displayName} Card Photo", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } else {
                 type = "text/plain"
@@ -335,6 +340,7 @@ object CsvAndShareExporter {
         description: String,
         tags: List<String>,
         imageLocalPath: String,
+        backImageLocalPath: String = "",
     ): Intent {
         val cleanTitle = title.trim().ifBlank { "Trading Card" }
         val listingText = buildString {
@@ -351,20 +357,58 @@ object CsvAndShareExporter {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText("CardSync Listing", listingText))
 
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
-            putExtra(Intent.EXTRA_TEXT, listingText)
-            val imgFile = imageLocalPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
-            if (imgFile != null) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imgFile)
+        val frontFile = imageLocalPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+        val backFile = backImageLocalPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+        val uris = ArrayList<Uri>(2).apply {
+            if (frontFile != null) add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", frontFile))
+            if (backFile != null) add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", backFile))
+        }
+
+        val sendIntent = if (uris.size > 1) {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "image/png"
-                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
+                putExtra(Intent.EXTRA_TEXT, listingText)
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                clipData = ClipData.newRawUri("CardSync Card Photos", uris.first()).also { clip ->
+                    uris.drop(1).forEach { extraUri -> clip.addItem(ClipData.Item(extraUri)) }
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } else {
-                type = "text/plain"
+            }
+        } else {
+            Intent(Intent.ACTION_SEND).apply {
+                putExtra(Intent.EXTRA_SUBJECT, cleanTitle)
+                putExtra(Intent.EXTRA_TEXT, listingText)
+                if (uris.isNotEmpty()) {
+                    val firstUri = uris.first()
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, firstUri)
+                    clipData = ClipData.newRawUri("CardSync Card Photo", firstUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } else {
+                    type = "text/plain"
+                }
             }
         }
         return Intent.createChooser(sendIntent, "Export Card Listing & Photo")
+    }
+
+    fun exportBatchReviewReportJson(
+        context: Context,
+        items: List<BatchCardItem>,
+    ): Result<Intent> = runCatching {
+        val dir = File(context.cacheDir, "exports").apply { if (!exists()) mkdirs() }
+        val file = File(dir, "cardsync_bulk_report_${System.currentTimeMillis()}.json")
+        file.writeText(ListingExpertRules.buildBulkReviewJson(items), Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "CardSync Batch Review Report (${items.size} cards)")
+            clipData = ClipData.newRawUri("CardSync Batch Review Report", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        Intent.createChooser(intent, "Export Bulk Review Report (JSON)")
     }
 
     fun buildOpenMarketplaceIntent(platform: MarketplacePlatform): Intent =

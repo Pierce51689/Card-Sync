@@ -168,24 +168,24 @@ class PhotoVaultRepository(
         val safeUrl = asset.remoteUrl.trim().take(1200).takeIf {
             it.isEmpty() || it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
         }
-        return mutableMapOf<String, Any?>(
-            "userId" to uid,
-            "provider" to safeProvider,
-            "direction" to safeDirection,
-            "fileName" to asset.fileName.trim().take(180).ifBlank { "card_photo.png" },
-            "cardId" to asset.cardId.trim().take(128).ifBlank { null },
-            "cardTitle" to asset.cardTitle.trim().take(160).ifBlank { null },
-            "remoteItemId" to asset.remoteItemId.trim().take(240).ifBlank { null },
-            "remoteUrl" to safeUrl,
-            "albumName" to asset.albumName.trim().take(120).ifBlank { null },
-            "localPath" to asset.localPath.trim().take(500).ifBlank { null },
-            "mimeType" to asset.mimeType.trim().take(60).ifBlank { "image/png" },
-            "width" to asset.width.coerceIn(0L, 30000L),
-            "height" to asset.height.coerceIn(0L, 30000L),
-            "sizeBytes" to asset.sizeBytes.coerceIn(0L, 200_000_000L),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp(),
-        ).filterValues { it != null }.mapValues { it.value!! }
+        return buildMap<String, Any> {
+            put("userId", uid)
+            put("provider", safeProvider)
+            put("direction", safeDirection)
+            put("fileName", asset.fileName.trim().take(180).ifBlank { "card_photo.png" })
+            asset.cardId.trim().take(128).takeIf { it.isNotBlank() }?.let { put("cardId", it) }
+            asset.cardTitle.trim().take(160).takeIf { it.isNotBlank() }?.let { put("cardTitle", it) }
+            asset.remoteItemId.trim().take(240).takeIf { it.isNotBlank() }?.let { put("remoteItemId", it) }
+            safeUrl?.let { put("remoteUrl", it) }
+            asset.albumName.trim().take(120).takeIf { it.isNotBlank() }?.let { put("albumName", it) }
+            asset.localPath.trim().take(500).takeIf { it.isNotBlank() }?.let { put("localPath", it) }
+            put("mimeType", asset.mimeType.trim().take(60).ifBlank { "image/png" })
+            put("width", asset.width.coerceIn(0L, 30000L))
+            put("height", asset.height.coerceIn(0L, 30000L))
+            put("sizeBytes", asset.sizeBytes.coerceIn(0L, 200_000_000L))
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
     }
 
     private fun unwrapAndLog(error: Throwable, op: OperationType, path: String, expectedUid: String) {

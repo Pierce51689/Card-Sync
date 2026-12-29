@@ -2,12 +2,14 @@ package com.example.ui.batch
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.example.ai.CardAiAnalyzer
 import com.example.data.CardRepository
 import com.example.data.CrossListingWriteEntry
+import com.example.listing.NamedPhotoRef
 import com.example.model.AiCardAnalysis
 import com.example.model.CardCategory
 import com.example.model.MarketValuationResult
@@ -52,6 +54,8 @@ interface BatchAiPipeline {
     suspend fun identifyStudioCard(
         localStudioPath: String,
         thumbnailBase64: String,
+        backLocalStudioPath: String = "",
+        backThumbnailBase64: String = "",
     ): Result<AiCardAnalysis>
 }
 
@@ -140,16 +144,29 @@ class FirebaseBatchAiPipeline(
     override suspend fun identifyStudioCard(
         localStudioPath: String,
         thumbnailBase64: String,
+        backLocalStudioPath: String,
+        backThumbnailBase64: String,
     ): Result<AiCardAnalysis> {
-        val bitmap = withContext(Dispatchers.IO) {
+        val frontBitmap = withContext(Dispatchers.IO) {
             imageProcessor.loadBitmapFromPathOrBase64(localStudioPath, thumbnailBase64, maxDim = 1600)
         } ?: return Result.failure(IllegalStateException("Unable to load framed studio card image for AI analysis."))
 
+        val backBitmap = if (backLocalStudioPath.isNotBlank() || backThumbnailBase64.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                imageProcessor.loadBitmapFromPathOrBase64(backLocalStudioPath, backThumbnailBase64, maxDim = 1600)
+            }
+        } else {
+            null
+        }
+
         return try {
-            aiAnalyzer.analyzeCardImage(bitmap)
+            aiAnalyzer.analyzeCardImage(frontBitmap, backBitmap)
         } finally {
-            if (!bitmap.isRecycled) {
-                bitmap.recycle()
+            if (!frontBitmap.isRecycled) {
+                frontBitmap.recycle()
+            }
+            if (backBitmap != null && !backBitmap.isRecycled) {
+                backBitmap.recycle()
             }
         }
     }
@@ -208,10 +225,18 @@ object BatchPhotoStager {
      * and user-triggered retries never lose read permission mid-batch or across rotation.
      */
     suspend fun stagePickedUris(context: Context, uris: List<Uri>): List<String> =
+        stagePickedUrisNamed(context, uris).map { it.uriString }
+
+    /**
+     * Stages picked URIs into app-private cache while retaining each original display filename
+     * so [com.example.listing.CardPhotoPairer] can match `*_front` and `*_back` pairs.
+     */
+    suspend fun stagePickedUrisNamed(context: Context, uris: List<Uri>): List<NamedPhotoRef> =
         withContext(Dispatchers.IO) {
             val intakeDir = File(context.cacheDir, "batch_intake").apply { if (!exists()) mkdirs() }
             uris.mapNotNull { uri ->
                 try {
+                    val displayName = queryDisplayName(context, uri)
                     val dest = File(intakeDir, "intake_${UUID.randomUUID()}.img")
                     val copied = SafeFileReader.openStream(
                         context,
@@ -222,7 +247,10 @@ object BatchPhotoStager {
                         true
                     } ?: false
                     if (copied && dest.length() > 0L) {
-                        Uri.fromFile(dest).toString()
+                        NamedPhotoRef(
+                            uriString = Uri.fromFile(dest).toString(),
+                            displayName = displayName.ifBlank { dest.name },
+                        )
                     } else {
                         dest.delete()
                         null
@@ -235,6 +263,20 @@ object BatchPhotoStager {
                 }
             }
         }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        if (uri.scheme == "content") {
+            runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return c.getString(idx).orEmpty()
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+    }
 
     fun createCameraCaptureFile(context: Context): Pair<File, Uri> {
         val camDir = File(context.cacheDir, "camera").apply { if (!exists()) mkdirs() }
@@ -265,7 +307,16 @@ object BatchPhotoStager {
         maxAgeMillis: Long = 24L * 60L * 60L * 1000L,
     ) = withContext(Dispatchers.IO) {
         val cutoffMs = System.currentTimeMillis() - maxAgeMillis
-        listOf("camera", "batch_intake", "single_intake", "photo_vault", "intake_work").forEach { dirName ->
+        listOf(
+            "camera",
+            "batch_intake",
+            "single_intake",
+            "photo_vault",
+            "intake_work",
+            "decode_work",
+            "exports",
+            "ai_attachments",
+        ).forEach { dirName ->
             val dir = File(context.cacheDir, dirName)
             if (dir.isDirectory) {
                 dir.listFiles()?.forEach { child ->

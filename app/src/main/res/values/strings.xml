@@ -279,7 +279,6 @@
     <string name="instant_range_format">Range: %1$s – %2$s</string>
     <string name="instant_confidence_format">%1$s confidence</string>
     <string name="instant_action_save_collection">Save to Collection</string>
-    <string name="instant_action_saved_collection">In Collection</string>
     <string name="instant_action_save_photo">Save Photo</string>
     <string name="instant_action_export">Export Listing</string>
     <string name="instant_action_view_collection">View Collection</string>
@@ -300,4 +299,28 @@
     <string name="cd_collection_share_card">Share card photo, price, and description</string>
     <string name="cd_collection_add_card">Snap a new card for collection</string>
     <string name="cd_collection_export">Export collection workbook</string>
+
+    <!-- Listing Expert Rules, Routing & Bulk Review Report -->
+    <string name="batch_action_review_report">Review Report</string>
+    <string name="batch_report_export_error">Unable to export review report.</string>
+    <string name="listing_expert_route_format">Recommended: %1$s</string>
+    <string name="listing_expert_optimize_title">Optimize Title (≤80)</string>
+    <string name="listing_expert_needs_review">Needs review: %1$s</string>
+    <string name="listing_expert_variant_label">Variant / Parallel</string>
+    <string name="listing_expert_rarity_label">Rarity</string>
+    <string name="listing_expert_grader_label">Grader (PSA/BGS/Raw)</string>
+    <string name="listing_expert_grade_label">Grade</string>
+    <string name="listing_expert_language_label">Language</string>
+    <string name="listing_expert_condition_notes">Condition Notes</string>
+
+    <!-- Front + Back Photo Pairing & Condition Check -->
+    <string name="back_photo_heading">Back Photo (Condition Check)</string>
+    <string name="back_photo_hint">Add the back photo for sharper wear, whitening &amp; corner inspection.</string>
+    <string name="back_photo_add">Add Back Photo</string>
+    <string name="back_photo_take">Snap Back</string>
+    <string name="back_photo_replace">Replace Back</string>
+    <string name="back_photo_remove">Remove Back</string>
+    <string name="back_photo_framing">Framing back photo…</string>
+    <string name="back_photo_paired_badge">Front + Back</string>
+    <string name="cd_back_photo_preview">Back of card studio photo</string>
 </resources>

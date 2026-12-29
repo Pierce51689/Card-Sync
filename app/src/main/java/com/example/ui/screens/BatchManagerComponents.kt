@@ -622,6 +622,25 @@ fun BatchCardGridTile(
                         }
                     }
                 }
+
+                // Bottom-right Front + Back indicator for paired items
+                if (item.hasBackPhoto) {
+                    Surface(
+                        color = CobaltPrimary.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.back_photo_paired_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioWhite,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(8.dp))

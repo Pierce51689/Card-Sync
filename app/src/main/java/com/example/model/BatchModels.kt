@@ -62,9 +62,29 @@ data class BatchCardItem(
     val failedPlatformCount: Int = 0,
     val exportedPlatformCount: Int = 0,
     val publishSummary: String? = null,
+    val variant: String = "",
+    val rarity: String = "",
+    val language: String = "English",
+    val gradingCompany: String = "Raw",
+    val gradeScore: String = "",
+    val team: String = "",
+    val isRookieOrAuto: Boolean = false,
+    val priceConfidence: String = "",
+    val needsReview: Boolean = false,
+    val missingFields: List<String> = emptyList(),
+    val routingLabel: String = "",
+    val routingReason: String = "",
+    val displayName: String = "",
+    val backSourceUriString: String = "",
+    val backLocalStudioPath: String = "",
+    val backThumbnailBase64: String = "",
+    val backDisplayName: String = "",
 ) {
     val isImageProcessed: Boolean
         get() = localStudioPath.isNotBlank() || thumbnailBase64.isNotBlank()
+
+    val hasBackPhoto: Boolean
+        get() = backLocalStudioPath.isNotBlank() || backThumbnailBase64.isNotBlank() || backSourceUriString.isNotBlank()
 
     fun parsedAskingCents(): Long {
         val raw = askingPriceDollars.trim().removePrefix("$").replace(",", "")

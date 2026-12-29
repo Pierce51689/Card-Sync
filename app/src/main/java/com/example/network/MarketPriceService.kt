@@ -5,6 +5,8 @@ import androidx.core.text.htmlEncode
 import com.example.model.CardCategory
 import com.example.model.MarketValuationResult
 import com.example.model.TradingCard
+import com.squareup.moshi.JsonDataException
+import com.squareup.moshi.JsonEncodingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,6 +119,12 @@ class MarketPriceService(
             Result.success(result)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: JsonEncodingException) {
+            Log.e(TAG, "Live valuation received malformed JSON", e)
+            Result.failure(IllegalStateException("Marketplace returned an invalid non-JSON response. Verify your API credentials and endpoint.", e))
+        } catch (e: JsonDataException) {
+            Log.e(TAG, "Live valuation received unexpected JSON shape", e)
+            Result.failure(IllegalStateException("Marketplace returned an unexpected response format. Verify your API credentials and endpoint.", e))
         } catch (e: Exception) {
             Log.e(TAG, "Live valuation fetch failed", e)
             Result.failure(e)
@@ -213,6 +221,12 @@ class MarketPriceService(
             Result.success(mapped)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: JsonEncodingException) {
+            Log.e(TAG, "Shopify import received malformed JSON", e)
+            Result.failure(IllegalStateException("Shopify returned an invalid non-JSON response. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
+        } catch (e: JsonDataException) {
+            Log.e(TAG, "Shopify import received unexpected JSON shape", e)
+            Result.failure(IllegalStateException("Shopify returned an unexpected response format. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
         } catch (e: Exception) {
             Log.e(TAG, "Shopify import failed", e)
             Result.failure(e)
@@ -253,6 +267,12 @@ class MarketPriceService(
             Result.success(remoteId)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: JsonEncodingException) {
+            Log.e(TAG, "Shopify publish received malformed JSON", e)
+            Result.failure(IllegalStateException("Shopify returned an invalid non-JSON response. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
+        } catch (e: JsonDataException) {
+            Log.e(TAG, "Shopify publish received unexpected JSON shape", e)
+            Result.failure(IllegalStateException("Shopify returned an unexpected response format. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
         } catch (e: Exception) {
             Log.e(TAG, "Shopify publish failed", e)
             Result.failure(e)

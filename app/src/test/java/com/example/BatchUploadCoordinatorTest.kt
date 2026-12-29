@@ -76,6 +76,8 @@ class BatchUploadCoordinatorTest {
         override suspend fun identifyStudioCard(
             localStudioPath: String,
             thumbnailBase64: String,
+            backLocalStudioPath: String,
+            backThumbnailBase64: String,
         ): Result<AiCardAnalysis> {
             callCount.incrementAndGet()
             val active = inFlight.incrementAndGet()

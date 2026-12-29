@@ -35,7 +35,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -76,6 +78,8 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.export.CsvAndShareExporter
+import com.example.listing.ListingExpertInput
+import com.example.listing.ListingExpertRules
 import com.example.model.CardCategory
 import com.example.model.CardCondition
 import com.example.model.MarketplacePlatform
@@ -112,10 +116,13 @@ fun ScanAndListScreen(
     onApplySlabCert: (ParsedSlabCert) -> Unit = {},
     onClearSlabCert: () -> Unit = {},
     onOpenPhotoVault: () -> Unit = {},
+    onBackImageSelected: (Uri) -> Unit = {},
+    onClearBackImage: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingBackCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showHighResCamera by rememberSaveable { mutableStateOf(false) }
     var showSlabScanner by rememberSaveable { mutableStateOf(false) }
     val cameraUnavailableMsg = stringResource(R.string.batch_camera_unavailable)
@@ -130,6 +137,16 @@ fun ScanAndListScreen(
         }
     )
 
+    // Zero-permission Android Photo Picker for card back photo
+    val backPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                onBackImageSelected(uri)
+            }
+        }
+    )
+
     // Zero-permission system camera fallback via FileProvider
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
@@ -137,6 +154,18 @@ fun ScanAndListScreen(
             val captured = pendingCameraUri
             if (success && captured != null) {
                 onImageSelected(captured)
+            }
+        }
+    )
+
+    // Zero-permission system camera capture for card back photo via FileProvider
+    val backCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+        onResult = { success ->
+            val captured = pendingBackCameraUri
+            pendingBackCameraUri = null
+            if (success && captured != null) {
+                onBackImageSelected(captured)
             }
         }
     )
@@ -157,6 +186,26 @@ fun ScanAndListScreen(
             onUpdateDraft { it.copy(errorMessage = cameraUnavailableMsg) }
         } catch (_: SecurityException) {
             pendingCameraUri = null
+            onUpdateDraft { it.copy(errorMessage = cameraUnavailableMsg) }
+        }
+    }
+
+    val launchBackCamera: () -> Unit = {
+        try {
+            val camDir = File(context.cacheDir, "camera").apply { if (!exists()) mkdirs() }
+            val tempFile = File(camDir, "capture_back_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                tempFile,
+            )
+            pendingBackCameraUri = uri
+            backCameraLauncher.launch(uri)
+        } catch (_: ActivityNotFoundException) {
+            pendingBackCameraUri = null
+            onUpdateDraft { it.copy(errorMessage = cameraUnavailableMsg) }
+        } catch (_: SecurityException) {
+            pendingBackCameraUri = null
             onUpdateDraft { it.copy(errorMessage = cameraUnavailableMsg) }
         }
     }
@@ -484,6 +533,187 @@ fun ScanAndListScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+
+                            Spacer(Modifier.height(10.dp))
+                            val backProcessed = draft.backProcessedImage
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FlipToBack,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.back_photo_heading),
+                                                style = MaterialTheme.typography.titleSmall,
+                                            )
+                                        }
+                                        if (backProcessed != null) {
+                                            Surface(
+                                                color = EmeraldGain.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(999.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.back_photo_paired_badge),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = EmeraldGain,
+                                                    modifier = Modifier
+                                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        .testTag("front_back_paired_badge"),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    when {
+                                        draft.isProcessingBackImage -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.back_photo_framing),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        backProcessed != null -> {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    color = StudioWhite,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, StudioBorder),
+                                                    modifier = Modifier
+                                                        .width(68.dp)
+                                                        .aspectRatio(0.72f),
+                                                ) {
+                                                    AsyncImage(
+                                                        model = File(backProcessed.localPath),
+                                                        contentDescription = stringResource(R.string.cd_back_photo_preview),
+                                                        contentScale = ContentScale.Fit,
+                                                        filterQuality = FilterQuality.High,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(4.dp),
+                                                    )
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                backPhotoPickerLauncher.launch(
+                                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                                )
+                                                            },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(48.dp)
+                                                                .testTag("replace_back_photo_button"),
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.back_photo_replace),
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = onClearBackImage,
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                                            modifier = Modifier
+                                                                .height(48.dp)
+                                                                .testTag("remove_back_photo_button"),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                                contentDescription = stringResource(R.string.back_photo_remove),
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Text(
+                                                text = stringResource(R.string.back_photo_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        backPhotoPickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("add_back_photo_button"),
+                                                ) {
+                                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(stringResource(R.string.back_photo_add), maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = launchBackCamera,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("take_back_photo_button"),
+                                                ) {
+                                                    Icon(Icons.Rounded.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(stringResource(R.string.back_photo_take), maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (draft.isAnalyzingAi) {
@@ -634,6 +864,95 @@ fun ScanAndListScreen(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 )
                             }
+                            val expertInput = remember(
+                                draft.characterOrPlayer, draft.cardSet, draft.releaseYear, draft.cardNumber,
+                                draft.category, draft.sportOrGame, draft.condition, draft.rarity, draft.variant,
+                                draft.language, draft.gradingCompany, draft.gradeScore, draft.detectedSlab,
+                                draft.team, draft.isRookieOrAuto, estCents, draft.priceConfidence,
+                            ) {
+                                ListingExpertInput(
+                                    name = draft.characterOrPlayer,
+                                    cardSet = draft.cardSet,
+                                    releaseYear = draft.releaseYear.toIntOrNull(),
+                                    cardNumber = draft.cardNumber,
+                                    category = draft.category,
+                                    sportOrGame = draft.sportOrGame,
+                                    condition = draft.condition,
+                                    rarity = draft.rarity,
+                                    variantOrParallel = draft.variant,
+                                    language = draft.language,
+                                    gradingCompany = draft.detectedSlab?.grader?.code ?: draft.gradingCompany,
+                                    gradeScore = draft.gradeScore,
+                                    certNumber = draft.detectedSlab?.certNumber.orEmpty(),
+                                    team = draft.team,
+                                    isRookieOrAuto = draft.isRookieOrAuto,
+                                    estimatedPriceCents = estCents,
+                                    priceConfidence = draft.priceConfidence,
+                                )
+                            }
+                            val routing = remember(expertInput) { ListingExpertRules.recommendPlatform(expertInput) }
+                            val missingFields = remember(expertInput) { ListingExpertRules.findMissingCriticalFields(expertInput) }
+                            val condNote = remember(expertInput) { ListingExpertRules.conditionNote(expertInput) }
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.listing_expert_route_format, routing.channel.label),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val optimized = ListingExpertRules.buildOptimizedTitle(expertInput)
+                                                if (optimized.isNotBlank()) {
+                                                    onUpdateDraft { it.copy(title = optimized) }
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("instant_optimize_title_button"),
+                                        ) {
+                                            Text(stringResource(R.string.listing_expert_optimize_title))
+                                        }
+                                    }
+                                    Text(
+                                        text = routing.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    Text(
+                                        text = "${stringResource(R.string.listing_expert_condition_notes)}: $condNote",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            if (missingFields.isNotEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.listing_expert_needs_review, missingFields.joinToString(", ")),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+
                             if (draft.formattedDescription.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -704,6 +1023,7 @@ fun ScanAndListScreen(
                                             description = draft.formattedDescription,
                                             tags = tagsList,
                                             imageLocalPath = draft.processedImage.localPath,
+                                            backImageLocalPath = draft.backProcessedImage?.localPath.orEmpty(),
                                         )
                                         runCatching { context.startActivity(intent) }
                                     },

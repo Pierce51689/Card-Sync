@@ -3,6 +3,10 @@ package com.example.ui.batch
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CrossListingWriteEntry
+import com.example.listing.CardPhotoPairer
+import com.example.listing.ListingExpertRules
+import com.example.listing.ListingExpertRules.toListingExpertInput
+import com.example.listing.PairedCardPhoto
 import com.example.model.AiCardAnalysis
 import com.example.model.BatchCardItem
 import com.example.model.BatchFilter
@@ -65,7 +69,12 @@ class BatchUploadCoordinator(
     val uiState: StateFlow<BatchUploadUiState> = _uiState.asStateFlow()
 
     fun enqueuePhotos(sourceUriStrings: List<String>) {
-        val uniqueValid = sourceUriStrings.filter { it.isNotBlank() }
+        val pairs = CardPhotoPairer.pairUriStrings(sourceUriStrings)
+        enqueuePairedPhotos(pairs)
+    }
+
+    fun enqueuePairedPhotos(pairs: List<PairedCardPhoto>) {
+        val uniqueValid = pairs.filter { it.frontUriString.isNotBlank() }
         if (uniqueValid.isEmpty()) return
 
         val remainingSlots = (MAX_BATCH_ITEMS - _uiState.value.items.size).coerceAtLeast(0)
@@ -76,10 +85,14 @@ class BatchUploadCoordinator(
 
         val accepted = uniqueValid.take(remainingSlots)
         val skipped = uniqueValid.size - accepted.size
-        val newItems = accepted.map { uriStr ->
+        val pairedCount = accepted.count { it.hasBack }
+        val newItems = accepted.map { pair ->
             BatchCardItem(
                 id = UUID.randomUUID().toString(),
-                sourceUriString = uriStr,
+                sourceUriString = pair.frontUriString,
+                displayName = pair.frontDisplayName,
+                backSourceUriString = pair.backUriString,
+                backDisplayName = pair.backDisplayName,
                 stage = BatchItemStage.QUEUED,
             )
         }
@@ -91,11 +104,52 @@ class BatchUploadCoordinator(
             )
         }
 
-        if (skipped > 0) {
-            setBanner("Added ${accepted.size} card(s) to batch ($skipped skipped at $MAX_BATCH_ITEMS max).")
+        when {
+            skipped > 0 && pairedCount > 0 ->
+                setBanner("Added ${accepted.size} card(s) ($pairedCount front+back pairs, $skipped skipped).")
+            skipped > 0 ->
+                setBanner("Added ${accepted.size} card(s) to batch ($skipped skipped at $MAX_BATCH_ITEMS max).")
+            pairedCount > 0 ->
+                setBanner("Paired $pairedCount front+back card photo set(s) for dual-side condition checks.")
         }
 
         newItems.forEach { launchPipelineForItem(it.id, forceReprocessImage = false) }
+    }
+
+    fun attachBackPhotoToItem(
+        itemId: String,
+        backUriString: String,
+        backDisplayName: String = "",
+    ) {
+        if (backUriString.isBlank()) return
+        val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return
+        if (existing.stage == BatchItemStage.PUBLISHING || existing.stage == BatchItemStage.PUBLISHED) return
+        updateItem(itemId) {
+            it.copy(
+                backSourceUriString = backUriString,
+                backDisplayName = backDisplayName.ifBlank { backUriString.substringAfterLast('/') },
+                backLocalStudioPath = "",
+                backThumbnailBase64 = "",
+                stage = BatchItemStage.QUEUED,
+                errorMessage = null,
+            )
+        }
+        launchPipelineForItem(itemId, forceReprocessImage = false)
+    }
+
+    fun clearBackPhotoFromItem(itemId: String) {
+        val existing = _uiState.value.items.firstOrNull { it.id == itemId } ?: return
+        if (existing.backSourceUriString.isNotBlank()) {
+            onSourceDiscarded(existing.backSourceUriString)
+        }
+        updateItem(itemId) {
+            it.copy(
+                backSourceUriString = "",
+                backDisplayName = "",
+                backLocalStudioPath = "",
+                backThumbnailBase64 = "",
+            )
+        }
     }
 
     fun retryItem(
@@ -505,11 +559,34 @@ class BatchUploadCoordinator(
                 }
             }
 
+            var backStudioPath = startItem.backLocalStudioPath
+            var backThumbBase64 = startItem.backThumbnailBase64
+            if (startItem.backSourceUriString.isNotBlank() && backStudioPath.isBlank() && backThumbBase64.isBlank()) {
+                val backImgRes = imageSemaphore.withPermit {
+                    imagePipeline.processToStudioWhite(startItem.backSourceUriString, startItem.cropPaddingFraction)
+                }
+                backImgRes.onSuccess { backStaged ->
+                    backStudioPath = backStaged.localPath
+                    backThumbBase64 = backStaged.thumbnailBase64
+                    updateItem(itemId) {
+                        it.copy(
+                            backLocalStudioPath = backStudioPath,
+                            backThumbnailBase64 = backThumbBase64,
+                        )
+                    }
+                }
+            }
+
             updateItem(itemId) {
                 it.copy(stage = BatchItemStage.IDENTIFYING_AI, errorMessage = null)
             }
             val aiRes = aiSemaphore.withPermit {
-                aiPipeline.identifyStudioCard(studioPath, thumbBase64)
+                aiPipeline.identifyStudioCard(
+                    localStudioPath = studioPath,
+                    thumbnailBase64 = thumbBase64,
+                    backLocalStudioPath = backStudioPath,
+                    backThumbnailBase64 = backThumbBase64,
+                )
             }
             val analysis = aiRes.getOrElse { err ->
                 updateItem(itemId) {
@@ -535,23 +612,25 @@ class BatchUploadCoordinator(
                         onSuccess = { valuation ->
                             val dollars = formatCentsPlain(valuation.medianPriceCents)
                             updateItem(itemId) {
-                                it.copy(
+                                val updated = it.copy(
                                     valuation = valuation,
                                     askingPriceDollars = if (it.askingPriceDollars.isBlank()) dollars else it.askingPriceDollars,
                                     priceNote = valuation.statusMessage,
                                     stage = BatchItemStage.READY,
                                     isSelected = true,
                                 )
+                                enrichWithExpertMetadata(updated)
                             }
                             return@launch
                         },
                         onFailure = {
                             updateItem(itemId) {
-                                it.copy(
+                                val updated = it.copy(
                                     priceNote = "Set ask price",
                                     stage = BatchItemStage.READY,
                                     isSelected = true,
                                 )
+                                enrichWithExpertMetadata(updated)
                             }
                             return@launch
                         },
@@ -560,30 +639,33 @@ class BatchUploadCoordinator(
             }
 
             updateItem(itemId) {
-                it.copy(
+                val updated = it.copy(
                     priceNote = if (it.askingPriceDollars.isBlank()) "Set ask price" else null,
                     stage = BatchItemStage.READY,
                     isSelected = true,
                 )
+                enrichWithExpertMetadata(updated)
             }
         }
         trackJob(itemId, job)
     }
 
     private fun applyAiAnalysis(itemId: String, analysis: AiCardAnalysis) {
-        val title = buildString {
-            append(analysis.characterOrPlayer)
-            if (analysis.cardNumber.isNotBlank()) {
-                append(" ")
-                append(analysis.cardNumber)
-            }
-        }
         val skuAuto = "${analysis.sportOrGame.take(3).uppercase()}-${analysis.releaseYear}-${analysis.cardNumber.ifBlank { "01" }}"
             .replace(Regex("[^A-Z0-9\\-]"), "")
+        val aiDollars = if (analysis.estimatedPriceCents > 0L) formatCentsPlain(analysis.estimatedPriceCents) else ""
 
         updateItem(itemId) { item ->
-            item.copy(
-                title = title,
+            val updated = item.copy(
+                title = analysis.listingTitle.ifBlank {
+                    buildString {
+                        append(analysis.characterOrPlayer)
+                        if (analysis.cardNumber.isNotBlank()) {
+                            append(" ")
+                            append(analysis.cardNumber)
+                        }
+                    }
+                },
                 characterOrPlayer = analysis.characterOrPlayer,
                 cardSet = analysis.cardSet,
                 releaseYear = analysis.releaseYear.toString(),
@@ -594,10 +676,32 @@ class BatchUploadCoordinator(
                 formattedDescription = analysis.formattedDescription,
                 tagsInput = analysis.tags.joinToString(", "),
                 sku = item.sku.ifBlank { skuAuto },
+                askingPriceDollars = if (item.askingPriceDollars.isBlank() && aiDollars.isNotEmpty()) aiDollars else item.askingPriceDollars,
+                variant = analysis.variant,
+                rarity = analysis.rarity,
+                language = analysis.language,
+                gradingCompany = analysis.gradingCompany,
+                gradeScore = analysis.gradeScore,
+                team = analysis.team,
+                isRookieOrAuto = analysis.isRookieOrAuto,
+                priceConfidence = analysis.priceConfidence,
                 aiCompleted = true,
                 errorMessage = null,
             )
+            enrichWithExpertMetadata(updated)
         }
+    }
+
+    private fun enrichWithExpertMetadata(item: BatchCardItem): BatchCardItem {
+        val input = item.toListingExpertInput()
+        val routing = ListingExpertRules.recommendPlatform(input)
+        val missing = ListingExpertRules.findMissingCriticalFields(input)
+        return item.copy(
+            routingLabel = routing.channel.label,
+            routingReason = routing.reason,
+            missingFields = missing,
+            needsReview = missing.isNotEmpty(),
+        )
     }
 
     private data class SinglePublishStats(

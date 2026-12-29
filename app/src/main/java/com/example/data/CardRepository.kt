@@ -216,6 +216,7 @@ class CardRepository(
             db.collection("users").document(userId)
                 .collection("crossListings")
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
                 .snapshots()
                 .map { snapshot ->
@@ -230,7 +231,7 @@ class CardRepository(
 
     /**
      * Scopes cross-listing observations to a single selected card (backed by composite index
-     * `(cardId ASC, updatedAt DESC)`).
+     * `(cardId ASC, updatedAt DESC, __name__ DESC)`).
      */
     fun observeCrossListingsForCard(
         userId: String,
@@ -244,6 +245,7 @@ class CardRepository(
                 .collection("crossListings")
                 .whereEqualTo("cardId", cardId)
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(boundedLimit)
                 .snapshots()
                 .map { snapshot ->
@@ -385,7 +387,8 @@ class CardRepository(
     }
 
     /**
-     * Atomically updates the card document and its daily [PriceSnapshot] in a single [WriteBatch].
+     * Atomically updates the card document and its daily [PriceSnapshot]. Uses a Firestore
+     * transaction when upserting today's snapshot to prevent concurrent create/update races.
      */
     suspend fun updateCardPriceAndListings(
         card: TradingCard,
@@ -405,10 +408,10 @@ class CardRepository(
             val updates = mutableMapOf<String, Any>(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            var snapshotRefAndExistence: Pair<com.google.firebase.firestore.DocumentReference, Boolean>? = null
             val todayKey = currentDateKey()
+            val hasValuation = newValuation != null && newValuation.medianPriceCents > 0L
 
-            if (newValuation != null && newValuation.medianPriceCents > 0L) {
+            if (hasValuation) {
                 val existingHistory = card.recentHistoryCents.toMutableList()
                 val existingDates = card.recentHistoryDates.toMutableList()
                 val todayIndex = existingDates.indexOf(todayKey)
@@ -431,10 +434,6 @@ class CardRepository(
                 if (newListedPriceCents == null && card.listedPriceCents == 0L) {
                     updates["listedPriceCents"] = newValuation.medianPriceCents
                 }
-
-                val snapRef = docRef.collection("priceHistory").document(todayKey)
-                val snapExists = snapRef.get().await().exists()
-                snapshotRefAndExistence = snapRef to snapExists
             }
 
             if (updatedPlatforms != null) {
@@ -450,17 +449,21 @@ class CardRepository(
                 updates["tags"] = newTags.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct().take(15)
             }
 
-            val batch = db.batch()
-            batch.update(docRef, updates)
-            if (newValuation != null && snapshotRefAndExistence != null) {
-                val (snapRef, exists) = snapshotRefAndExistence
-                if (exists) {
-                    batch.update(snapRef, buildPriceSnapshotUpdatePayload(newValuation))
-                } else {
-                    batch.set(snapRef, buildPriceSnapshotCreatePayload(uid, card.id, todayKey, newValuation))
-                }
+            if (hasValuation) {
+                val snapRef = docRef.collection("priceHistory").document(todayKey)
+                db.runTransaction { tx ->
+                    val exists = tx.get(snapRef).exists()
+                    tx.update(docRef, updates)
+                    if (exists) {
+                        tx.update(snapRef, buildPriceSnapshotUpdatePayload(newValuation))
+                    } else {
+                        tx.set(snapRef, buildPriceSnapshotCreatePayload(uid, card.id, todayKey, newValuation))
+                    }
+                    null
+                }.await()
+            } else {
+                docRef.update(updates).await()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -489,8 +492,9 @@ class CardRepository(
     )
 
     /**
-     * Records multiple marketplace cross-listing outcomes for a single [card] in one query +
-     * chunked [WriteBatch] commits, avoiding N sequential read/write round-trips.
+     * Records multiple marketplace cross-listing outcomes for a single [card] inside a single
+     * Firestore transaction that reads only the exact deterministic document IDs being written
+     * (avoiding unrelated cross-listing reads and create/update race conditions).
      */
     suspend fun recordCrossListingsBatch(
         card: TradingCard,
@@ -502,86 +506,81 @@ class CardRepository(
             val uid = requireUserId()
             require(card.id.isNotBlank()) { "Card ID must not be blank" }
             val crossCol = db.collection("users").document(uid).collection("crossListings")
+            val cardRef = db.collection("users").document(uid).collection("cards").document(card.id)
             docPath = crossCol.path
 
-            val existingIds = if (entries.size == 1) {
-                val singleId = "${card.id}_${entries[0].platformCode}"
-                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-                    .take(128)
-                if (crossCol.document(singleId).get().await().exists()) setOf(singleId) else emptySet()
-            } else {
-                crossCol
-                    .whereEqualTo("cardId", card.id)
-                    .limit(MAX_CROSS_LISTINGS_PER_CARD)
-                    .get()
-                    .await()
-                    .documents
-                    .map { it.id }
-                    .toSet()
-            }
+            val dedupedEntries = entries
+                .associateBy { entry ->
+                    "${card.id}_${entry.platformCode}"
+                        .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                        .take(128)
+                }
+                .entries
+                .take(MAX_CROSS_LISTINGS_PER_CARD.toInt())
 
-            val operations = mutableListOf<(WriteBatch) -> Unit>()
-            val successfulPlatforms = mutableListOf<String>()
-
-            entries.forEach { entry ->
-                val recordId = "${card.id}_${entry.platformCode}"
-                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-                    .take(128)
-                val docRef = crossCol.document(recordId)
+            val successfulPlatforms = dedupedEntries.mapNotNull { (_, entry) ->
                 val safeStatus = entry.status.uppercase()
                     .takeIf { it in setOf("LISTED", "EXPORTED", "SYNCED", "ERROR") }
                     ?: "ERROR"
-                val safeExternalUrl = entry.externalUrl.trim().take(500).takeIf {
-                    it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
-                }
-
-                if (safeStatus != "ERROR") {
-                    successfulPlatforms.add(entry.platformCode)
-                }
-
-                if (recordId in existingIds) {
-                    val updates = mutableMapOf<String, Any?>(
-                        "cardTitle" to card.title.trim().take(160).ifBlank { "Trading Card" },
-                        "listedPriceCents" to card.listedPriceCents.coerceIn(0L, 1000000000L),
-                        "status" to safeStatus,
-                        "externalListingId" to entry.externalListingId.trim().take(160).ifBlank { null },
-                        "externalUrl" to safeExternalUrl,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ).filterNonNullValues()
-                    operations.add { b -> b.update(docRef, updates) }
-                } else {
-                    val payload = mapOf<String, Any?>(
-                        "userId" to uid,
-                        "cardId" to card.id,
-                        "cardTitle" to card.title.trim().take(160).ifBlank { "Trading Card" },
-                        "platform" to entry.platformCode.take(40),
-                        "externalListingId" to entry.externalListingId.trim().take(160).ifBlank { null },
-                        "externalUrl" to safeExternalUrl,
-                        "listedPriceCents" to card.listedPriceCents.coerceIn(0L, 1000000000L),
-                        "status" to safeStatus,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ).filterNonNullValues()
-                    operations.add { b -> b.set(docRef, payload) }
-                }
+                if (safeStatus != "ERROR") entry.platformCode else null
             }
+            val mergedPlatforms = (card.listedPlatforms + successfulPlatforms).distinct().take(20)
+            val needsPlatformAppend = successfulPlatforms.isNotEmpty() && mergedPlatforms != card.listedPlatforms
+            val promoteActive = successfulPlatforms.isNotEmpty() && card.listingStatus == ListingStatus.DRAFT.name
 
-            if (successfulPlatforms.isNotEmpty()) {
-                val mergedPlatforms = (card.listedPlatforms + successfulPlatforms).distinct().take(20)
-                val needsPlatformAppend = mergedPlatforms != card.listedPlatforms
-                val promoteActive = card.listingStatus == ListingStatus.DRAFT.name
+            db.runTransaction { tx ->
+                // Read all target docs before performing any writes in the transaction.
+                val existsMap = dedupedEntries.associate { (recordId, _) ->
+                    val docRef = crossCol.document(recordId)
+                    recordId to tx.get(docRef).exists()
+                }
+
+                dedupedEntries.forEach { (recordId, entry) ->
+                    val docRef = crossCol.document(recordId)
+                    val safeStatus = entry.status.uppercase()
+                        .takeIf { it in setOf("LISTED", "EXPORTED", "SYNCED", "ERROR") }
+                        ?: "ERROR"
+                    val safeExternalUrl = entry.externalUrl.trim().take(500).takeIf {
+                        it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+                    }
+
+                    if (existsMap[recordId] == true) {
+                        val updates = mutableMapOf<String, Any?>(
+                            "cardTitle" to card.title.trim().take(160).ifBlank { "Trading Card" },
+                            "listedPriceCents" to card.listedPriceCents.coerceIn(0L, 1000000000L),
+                            "status" to safeStatus,
+                            "externalListingId" to entry.externalListingId.trim().take(160).ifBlank { null },
+                            "externalUrl" to safeExternalUrl,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ).filterNonNullValues()
+                        tx.update(docRef, updates)
+                    } else {
+                        val payload = mapOf<String, Any?>(
+                            "userId" to uid,
+                            "cardId" to card.id,
+                            "cardTitle" to card.title.trim().take(160).ifBlank { "Trading Card" },
+                            "platform" to entry.platformCode.take(40),
+                            "externalListingId" to entry.externalListingId.trim().take(160).ifBlank { null },
+                            "externalUrl" to safeExternalUrl,
+                            "listedPriceCents" to card.listedPriceCents.coerceIn(0L, 1000000000L),
+                            "status" to safeStatus,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ).filterNonNullValues()
+                        tx.set(docRef, payload)
+                    }
+                }
+
                 if (needsPlatformAppend || promoteActive) {
-                    val cardRef = db.collection("users").document(uid).collection("cards").document(card.id)
                     val cardUpdates = mutableMapOf<String, Any>(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                     if (needsPlatformAppend) cardUpdates["listedPlatforms"] = mergedPlatforms
                     if (promoteActive) cardUpdates["listingStatus"] = ListingStatus.ACTIVE.name
-                    operations.add { b -> b.update(cardRef, cardUpdates) }
+                    tx.update(cardRef, cardUpdates)
                 }
-            }
-
-            commitOperationsInBatches(operations)
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

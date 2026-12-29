@@ -288,13 +288,13 @@ private fun AuthenticatedAppShell(
     val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val cardsState by viewModel.cardsState.collectAsStateWithLifecycle()
     val filteredCards by viewModel.filteredCards.collectAsStateWithLifecycle()
-    val crossListingsState by viewModel.crossListingsState.collectAsStateWithLifecycle()
     val filterState by viewModel.filterState.collectAsStateWithLifecycle()
     val selectedCardId by viewModel.selectedCardId.collectAsStateWithLifecycle()
     val selectedCardCrossListingsState by viewModel.selectedCardCrossListings.collectAsStateWithLifecycle()
     val selectedCardHistoryState by viewModel.selectedCardPriceHistory.collectAsStateWithLifecycle()
     val hasMoreCards by viewModel.hasMoreCards.collectAsStateWithLifecycle()
     val isLoadingMoreCards by viewModel.isLoadingMoreCards.collectAsStateWithLifecycle()
+    val totalCardCount by viewModel.totalCardCount.collectAsStateWithLifecycle()
     val scanDraft by viewModel.scanDraft.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val isBusyGlobalSync by viewModel.isBusyGlobalSync.collectAsStateWithLifecycle()
@@ -304,6 +304,8 @@ private fun AuthenticatedAppShell(
 
     val sheetConfig by sheetViewModel.sheetConfig.collectAsStateWithLifecycle()
     val linkedUrls by sheetViewModel.linkedUrls.collectAsStateWithLifecycle()
+    val hasMoreLinkedUrls by sheetViewModel.hasMoreLinkedUrls.collectAsStateWithLifecycle()
+    val isLoadingMoreLinkedUrls by sheetViewModel.isLoadingMoreLinkedUrls.collectAsStateWithLifecycle()
     val syncingUrlIds by sheetViewModel.syncingUrlIds.collectAsStateWithLifecycle()
     val isBusySheet by sheetViewModel.isBusy.collectAsStateWithLifecycle()
     val sheetBanner by sheetViewModel.bannerMessage.collectAsStateWithLifecycle()
@@ -543,6 +545,9 @@ private fun AuthenticatedAppShell(
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 },
                                 onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.GOOGLE_PHOTOS) },
+                                onEnqueuePairedPhotos = coordinator::enqueuePairedPhotos,
+                                onAttachBackPhoto = coordinator::attachBackPhotoToItem,
+                                onClearBackPhoto = coordinator::clearBackPhotoFromItem,
                             )
                         } else {
                             when (currentTab) {
@@ -579,9 +584,11 @@ private fun AuthenticatedAppShell(
                                         onNotifyMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
+                                        serverTotalCards = totalCardCount,
                                     )
                                 }
                                 MainTab.SPREADSHEET -> {
+                                    val crossListingsState by viewModel.crossListingsState.collectAsStateWithLifecycle()
                                     InventorySpreadsheetScreen(
                                         allCardsState = cardsState,
                                         filteredCards = filteredCards,
@@ -638,6 +645,9 @@ private fun AuthenticatedAppShell(
                                         onOneClickCrossListCard = viewModel::oneClickCrossListCard,
                                         onOneClickCrossListBatch = viewModel::oneClickCrossListBatch,
                                         onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.DEVICE_PHOTOS) },
+                                        hasMoreLinkedUrls = hasMoreLinkedUrls,
+                                        isLoadingMoreLinkedUrls = isLoadingMoreLinkedUrls,
+                                        onLoadMoreLinkedUrls = sheetViewModel::loadMoreLinkedUrls,
                                     )
                                 }
                                 MainTab.SCAN -> {
@@ -662,9 +672,12 @@ private fun AuthenticatedAppShell(
                                             currentTab = MainTab.SPREADSHEET
                                         },
                                         onOpenPhotoVault = { openPhotoVault(PhotoCloudProvider.GOOGLE_PHOTOS) },
+                                        onBackImageSelected = { uri -> viewModel.processBackCardPhoto(uri, context) },
+                                        onClearBackImage = viewModel::clearBackCardPhoto,
                                     )
                                 }
                                 MainTab.PLATFORMS -> {
+                                    val crossListingsState by viewModel.crossListingsState.collectAsStateWithLifecycle()
                                     PlatformsScreen(
                                         cardsState = cardsState,
                                         crossListingsState = crossListingsState,

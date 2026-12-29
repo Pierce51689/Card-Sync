@@ -178,12 +178,13 @@ service cloud.firestore {
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
+                       existing().userId == request.auth.uid &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidUserProfile(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shopifyDomain', 'dailySyncEnabled', 'defaultMarginPercent', 'lastGlobalSyncAt', 'updatedAt']);
 
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId) && existing().userId == request.auth.uid;
 
       // Trading & Sports Card Inventory
       match /cards/{cardId} {
@@ -218,6 +219,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(cardId) &&
+                         existing().userId == request.auth.uid &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTradingCard(incoming()) &&
@@ -232,7 +234,7 @@ service cloud.firestore {
                            'cellFormulas', 'customCells', 'lastPriceSyncAt', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(cardId);
+        allow delete: if isOwner(userId) && isValidId(cardId) && existing().userId == request.auth.uid;
 
         // Daily Historical Price Snapshots
         match /priceHistory/{snapshotId} {
@@ -265,6 +267,7 @@ service cloud.firestore {
           allow update: if isOwner(userId) &&
                            isValidId(cardId) &&
                            isValidId(snapshotId) &&
+                           existing().userId == request.auth.uid &&
                            incoming().userId == existing().userId &&
                            incoming().cardId == existing().cardId &&
                            incoming().createdAt == existing().createdAt &&
@@ -274,7 +277,7 @@ service cloud.firestore {
                              'ebaySalesCents', 'tcgPlayerSalesCents', 'sourceLabel'
                            ]);
 
-          allow delete: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId);
+          allow delete: if isOwner(userId) && isValidId(cardId) && isValidId(snapshotId) && existing().userId == request.auth.uid;
         }
       }
 
@@ -289,6 +292,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(listingId) &&
                          incoming().userId == request.auth.uid &&
+                         isValidId(incoming().cardId) &&
                          incoming().keys().hasAll([
                            'userId', 'cardId', 'cardTitle', 'platform',
                            'listedPriceCents', 'status', 'createdAt', 'updatedAt'
@@ -303,6 +307,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(listingId) &&
+                         existing().userId == request.auth.uid &&
                          incoming().userId == existing().userId &&
                          incoming().cardId == existing().cardId &&
                          incoming().platform == existing().platform &&
@@ -313,7 +318,7 @@ service cloud.firestore {
                            'listedPriceCents', 'status', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(listingId);
+        allow delete: if isOwner(userId) && isValidId(listingId) && existing().userId == request.auth.uid;
       }
 
       // Spreadsheet Workspace Config (custom columns & named variables)
@@ -333,12 +338,13 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(configId) &&
+                         existing().userId == request.auth.uid &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidSheetConfig(incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['customColumns', 'namedVariables', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(configId);
+        allow delete: if isOwner(userId) && isValidId(configId) && existing().userId == request.auth.uid;
       }
 
       // Linked External Storefront & Google Sheets URLs
@@ -367,6 +373,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(linkId) &&
+                         existing().userId == request.auth.uid &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidLinkedUrl(incoming()) &&
@@ -376,7 +383,7 @@ service cloud.firestore {
                            'lastStatus', 'lastSummary', 'lastCheckedAt', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(linkId);
+        allow delete: if isOwner(userId) && isValidId(linkId) && existing().userId == request.auth.uid;
       }
 
       // Multi-Provider Cloud & Device Photo Vault Metadata (Google Photos, Device Photos, iCloud Photos, OneDrive Photos)
@@ -405,6 +412,7 @@ service cloud.firestore {
 
         allow update: if isOwner(userId) &&
                          isValidId(assetId) &&
+                         existing().userId == request.auth.uid &&
                          incoming().userId == existing().userId &&
                          incoming().provider == existing().provider &&
                          incoming().createdAt == existing().createdAt &&
@@ -415,7 +423,7 @@ service cloud.firestore {
                            'mimeType', 'width', 'height', 'sizeBytes', 'updatedAt'
                          ]);
 
-        allow delete: if isOwner(userId) && isValidId(assetId);
+        allow delete: if isOwner(userId) && isValidId(assetId) && existing().userId == request.auth.uid;
       }
     }
   }

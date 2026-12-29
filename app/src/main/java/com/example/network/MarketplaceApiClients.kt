@@ -540,6 +540,11 @@ object MarketplaceRetrofitFactory {
             .build()
     }
 
+    // Enables JsonReader.setLenient(true) via Moshi's lenient adapter mode for all marketplace APIs.
+    internal val moshiConverterFactory: MoshiConverterFactory by lazy {
+        MoshiConverterFactory.create(moshi).asLenient()
+    }
+
     private val okHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -560,7 +565,7 @@ object MarketplaceRetrofitFactory {
         Retrofit.Builder()
             .baseUrl("https://shopify.dev/")
             .client(okHttp)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .addConverterFactory(moshiConverterFactory)
             .build()
             .create(ShopifyApiService::class.java)
     }
@@ -569,7 +574,7 @@ object MarketplaceRetrofitFactory {
         Retrofit.Builder()
             .baseUrl("https://api.ebay.com/")
             .client(okHttp)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .addConverterFactory(moshiConverterFactory)
             .build()
             .create(EbayApiService::class.java)
     }
@@ -578,7 +583,7 @@ object MarketplaceRetrofitFactory {
         Retrofit.Builder()
             .baseUrl("https://api.tcgplayer.com/")
             .client(okHttp)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .addConverterFactory(moshiConverterFactory)
             .build()
             .create(TcgPlayerApiService::class.java)
     }
@@ -587,7 +592,7 @@ object MarketplaceRetrofitFactory {
         Retrofit.Builder()
             .baseUrl("https://api.mercari.com/")
             .client(okHttp)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .addConverterFactory(moshiConverterFactory)
             .build()
             .create(MercariApiService::class.java)
     }
@@ -596,7 +601,7 @@ object MarketplaceRetrofitFactory {
         Retrofit.Builder()
             .baseUrl("https://graph.facebook.com/v21.0/")
             .client(okHttp)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .addConverterFactory(moshiConverterFactory)
             .build()
             .create(FacebookMarketplaceApiService::class.java)
     }

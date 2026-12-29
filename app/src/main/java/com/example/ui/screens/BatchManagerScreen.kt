@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.RemoveDone
@@ -67,6 +68,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.export.CsvAndShareExporter
+import com.example.listing.CardPhotoPairer
+import com.example.listing.PairedCardPhoto
 import com.example.model.BatchCardItem
 import com.example.model.BatchFilter
 import com.example.model.BatchLaunchAction
@@ -111,6 +115,9 @@ fun BatchManagerScreen(
     onOpenSpreadsheet: () -> Unit,
     onShowMessage: (String) -> Unit,
     onOpenPhotoVault: () -> Unit = {},
+    onEnqueuePairedPhotos: ((List<PairedCardPhoto>) -> Unit)? = null,
+    onAttachBackPhoto: (itemId: String, backUriString: String, backDisplayName: String) -> Unit = { _, _, _ -> },
+    onClearBackPhoto: (itemId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onClose)
@@ -119,6 +126,7 @@ fun BatchManagerScreen(
     val scope = rememberCoroutineScope()
     val latestRapidSnap by rememberUpdatedState(state.rapidSnapEnabled)
     val latestOnEnqueue by rememberUpdatedState(onEnqueuePhotos)
+    val latestOnEnqueuePaired by rememberUpdatedState(onEnqueuePairedPhotos)
     val latestOnMessage by rememberUpdatedState(onShowMessage)
 
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -134,15 +142,20 @@ fun BatchManagerScreen(
 
     val launchCameraRef = remember { mutableStateOf<() -> Unit>({}) }
 
-    // Zero-permission multi-photo Android Photo Picker
+    // Zero-permission multi-photo Android Photo Picker (preserves filenames to pair front/back photos)
     val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = MAX_PICKER_PHOTOS),
         onResult = { uris ->
             if (uris.isNotEmpty()) {
                 scope.launch {
-                    val staged = BatchPhotoStager.stagePickedUris(context, uris)
+                    val staged = BatchPhotoStager.stagePickedUrisNamed(context, uris)
                     if (staged.isNotEmpty()) {
-                        latestOnEnqueue(staged)
+                        val pairedCallback = latestOnEnqueuePaired
+                        if (pairedCallback != null) {
+                            pairedCallback(CardPhotoPairer.pairByDisplayName(staged))
+                        } else {
+                            latestOnEnqueue(staged.map { it.uriString })
+                        }
                     }
                     if (staged.size < uris.size) {
                         latestOnMessage(stagingErrorMsg)
@@ -369,51 +382,80 @@ fun BatchManagerScreen(
                         }
 
                         if (state.readyCount > 0) {
-                            Row(
+                            LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val allSelected = state.selectedReadyCount == state.readyCount
-                                AssistChip(
-                                    onClick = { onSelectAllReady(!allSelected) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = if (allSelected) {
-                                                stringResource(R.string.batch_action_deselect_all)
-                                            } else {
-                                                stringResource(R.string.batch_action_select_all)
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("batch_toggle_select_all_chip"),
-                                )
-
-                                if (state.selectedReadyCount > 0) {
+                                item(key = "chip_select_all") {
+                                    val allSelected = state.selectedReadyCount == state.readyCount
                                     AssistChip(
-                                        onClick = { showQuickPriceDialog = true },
+                                        onClick = { onSelectAllReady(!allSelected) },
                                         leadingIcon = {
                                             Icon(
-                                                imageVector = Icons.Rounded.LocalOffer,
+                                                imageVector = if (allSelected) Icons.Rounded.RemoveDone else Icons.Rounded.DoneAll,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         },
                                         label = {
                                             Text(
-                                                text = stringResource(R.string.batch_action_quick_price),
+                                                text = if (allSelected) {
+                                                    stringResource(R.string.batch_action_deselect_all)
+                                                } else {
+                                                    stringResource(R.string.batch_action_select_all)
+                                                },
                                                 style = MaterialTheme.typography.labelMedium,
                                             )
                                         },
-                                        modifier = Modifier.testTag("batch_quick_price_chip"),
+                                        modifier = Modifier.testTag("batch_toggle_select_all_chip"),
+                                    )
+                                }
+
+                                if (state.selectedReadyCount > 0) {
+                                    item(key = "chip_quick_price") {
+                                        AssistChip(
+                                            onClick = { showQuickPriceDialog = true },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.LocalOffer,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = stringResource(R.string.batch_action_quick_price),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("batch_quick_price_chip"),
+                                        )
+                                    }
+                                }
+
+                                item(key = "chip_review_report") {
+                                    val reportErrorMsg = stringResource(R.string.batch_report_export_error)
+                                    AssistChip(
+                                        onClick = {
+                                            CsvAndShareExporter.exportBatchReviewReportJson(context, state.items)
+                                                .onSuccess { intent -> runCatching { context.startActivity(intent) } }
+                                                .onFailure { onShowMessage(it.localizedMessage ?: reportErrorMsg) }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Description,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.batch_action_review_report),
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("batch_review_report_chip"),
                                     )
                                 }
                             }
@@ -476,6 +518,10 @@ fun BatchManagerScreen(
                 onRetryItem(editing.id, false, true)
             },
             onRemove = { onRemoveItem(editing.id) },
+            onAttachBackPhoto = { backUriString, backDisplayName ->
+                onAttachBackPhoto(editing.id, backUriString, backDisplayName)
+            },
+            onClearBackPhoto = { onClearBackPhoto(editing.id) },
         )
     }
 

@@ -597,4 +597,97 @@ test("PhotoCloudAsset (/photoAssets) enforces owner isolation, provider enums, U
   await assertSucceeds(assetRef.delete());
 });
 
+test("CrossListing enforces valid cardId format, deterministic tie-breaker query, and owner-only updates/deletes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const cardRef = aliceDb.collection("users").doc(ALICE_UID).collection("cards").doc("card_cl_test");
+  await assertSucceeds(
+    cardRef.set({
+      userId: ALICE_UID,
+      title: "Pikachu 60/64 Jungle",
+      characterOrPlayer: "Pikachu",
+      cardSet: "Jungle",
+      releaseYear: 1999,
+      condition: "Near Mint",
+      category: "TCG",
+      sportOrGame: "Pokemon",
+      formattedDescription: "Pikachu 1999 Jungle edition in Near Mint condition",
+      tags: ["pokemon"],
+      quantity: 1,
+      medianPriceCents: 1500,
+      listedPriceCents: 1800,
+      listedPlatforms: ["EBAY"],
+      listingStatus: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid cardId containing path slash must be rejected before existsAfter lookup
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("bad_cl_slash").set({
+      userId: ALICE_UID,
+      cardId: "card/evil",
+      cardTitle: "Bad Card",
+      platform: "EBAY",
+      listedPriceCents: 1000,
+      status: "LISTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const clRef = aliceDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("card_cl_test_EBAY");
+  await assertSucceeds(
+    clRef.set({
+      userId: ALICE_UID,
+      cardId: "card_cl_test",
+      cardTitle: "Pikachu 60/64 Jungle",
+      platform: "EBAY",
+      listedPriceCents: 1800,
+      status: "LISTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Tie-breaker query matching CardRepository.observeCrossListingsForCard
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("crossListings")
+      .where("cardId", "==", "card_cl_test")
+      .orderBy("updatedAt", "desc")
+      .orderBy("__name__", "desc")
+      .limit(25)
+      .get()
+  );
+
+  // Cross-user update and delete denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("card_cl_test_EBAY").update({
+    listedPriceCents: 1,
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("card_cl_test_EBAY").delete());
+
+  // Existing document with mismatched userId cannot be updated or deleted even under matching path
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).collection("crossListings").doc("corrupted_doc").set({
+      userId: BOB_UID,
+      cardId: "card_cl_test",
+      cardTitle: "Corrupted Owner",
+      platform: "EBAY",
+      listedPriceCents: 1000,
+      status: "LISTED",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("crossListings").doc("corrupted_doc").delete()
+  );
+
+  await assertSucceeds(clRef.delete());
+});
+
 

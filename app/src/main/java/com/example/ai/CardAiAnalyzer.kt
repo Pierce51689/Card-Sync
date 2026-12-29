@@ -3,6 +3,8 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.core.graphics.scale
+import com.example.listing.ListingExpertInput
+import com.example.listing.ListingExpertRules
 import com.example.model.AiCardAnalysis
 import com.example.model.CardCategory
 import com.example.model.CardCondition
@@ -48,16 +50,25 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 private const val CARD_ANALYSIS_PROMPT =
-    "Inspect this trading card or sports card carefully. Identify the character or player name, " +
-        "exact card set/edition, release year, card number, visual condition, whether it is TCG " +
-        "or Sports, a catchy marketplace listingTitle (max 80 chars), and generate a short " +
-        "description strictly in this exact format: " +
-        "'Name of player or character, card set and year, condition' — for example: " +
-        "'Pikachu 1999 Jungle edition in Mint condition'. " +
-        "Also estimate the fair current market price in USD (estimatedPriceUsd) along with a " +
-        "realistic recent sales range (estimatedLowUsd and estimatedHighUsd) and confidence " +
-        "(High, Medium, or Low) based on the card identity and visible condition. " +
-        "Finally return clean lowercase inventory tags for spreadsheet filtering."
+    "Inspect this trading card or sports card carefully. Never invent unreadable card details, " +
+        "prices, or cert numbers — leave a field blank if uncertain. Extract: characterOrPlayer, " +
+        "cardSet, releaseYear, cardNumber, variant (holo/foil/parallel finish), rarity, language, " +
+        "gradingCompany (PSA, BGS, CGC, SGC, or Raw), gradeScore (e.g. 10, 9.5, or empty if raw), " +
+        "team (sports only), isRookieOrAuto (true if Rookie/RC/Auto visible), condition " +
+        "(conservative visual grade based only on visible wear — never overstate), category " +
+        "(TCG or Sports), sportOrGame, a clean listingTitle (<=80 chars, no emojis, no hype words " +
+        "like RARE, HOT, L@@K, MUST SEE, INVESTMENT, WOW; for TCG use 'Name Number Set Rarity/Finish " +
+        "Condition [Game]', for Sports use 'Year Set Parallel Player #Number Rookie/Auto Team Grade'), " +
+        "and formattedDescription strictly as '<Player or Character> <Year> <Set> edition in " +
+        "<Condition> condition'. Also estimate fair current market price in USD (estimatedPriceUsd) " +
+        "with range (estimatedLowUsd, estimatedHighUsd) and priceConfidence (High, Medium, Low), " +
+        "plus clean lowercase inventory tags."
+
+private const val DUAL_SIDE_CONDITION_PROMPT =
+    " Two photos are attached: Image 1 is the FRONT of the card and Image 2 is the BACK of the card. " +
+        "Read identity/set/number/parallel/slab label primarily from the front, and inspect BOTH the front " +
+        "and back corners, edges, centering, whitening, print lines, and creases to determine a conservative, " +
+        "accurate condition grade. If back wear lowers the grade, reflect that lower condition."
 
 class CardAiAnalyzer {
 
@@ -95,6 +106,13 @@ class CardAiAnalyzer {
                 values = listOf("High", "Medium", "Low"),
                 description = "Confidence level of the instant price estimate based on card legibility and market clarity.",
             ),
+            "variant" to Schema.string(description = "Holo, foil, reverse holo, refractor, or parallel finish if visible, else empty"),
+            "rarity" to Schema.string(description = "Official rarity such as Illustration Rare, Holo Rare, Common, or empty if unknown"),
+            "language" to Schema.string(description = "Card text language (e.g., English, Japanese)"),
+            "gradingCompany" to Schema.string(description = "PSA, BGS, CGC, SGC, or Raw if ungraded"),
+            "gradeScore" to Schema.string(description = "Numeric slab grade such as 10 or 9.5, or empty if Raw"),
+            "team" to Schema.string(description = "Sports team name if applicable, else empty"),
+            "isRookieOrAuto" to Schema.boolean(description = "True if Rookie/RC badge or autograph is visible"),
             "tags" to Schema.array(
                 items = Schema.string(),
                 description = "5 to 8 concise lowercase inventory filter tags (game/sport, set, year, rarity, condition)",
@@ -107,6 +125,13 @@ class CardAiAnalyzer {
             "estimatedLowUsd",
             "estimatedHighUsd",
             "priceConfidence",
+            "variant",
+            "rarity",
+            "language",
+            "gradingCompany",
+            "gradeScore",
+            "team",
+            "isRookieOrAuto",
         ),
     )
 
@@ -133,12 +158,21 @@ class CardAiAnalyzer {
         buildModel(modelName = FALLBACK_MODEL_NAME, level = ThinkingLevel.MINIMAL)
     }
 
-    suspend fun analyzeCardImage(bitmap: Bitmap): Result<AiCardAnalysis> {
+    suspend fun analyzeCardImage(
+        bitmap: Bitmap,
+        backBitmap: Bitmap? = null,
+    ): Result<AiCardAnalysis> {
         val scaledForAi = scaleForInlineUpload(bitmap)
+        val scaledBackForAi = backBitmap?.let { scaleForInlineUpload(it) }
         return try {
             val prompt = content {
                 image(scaledForAi)
-                text(CARD_ANALYSIS_PROMPT)
+                if (scaledBackForAi != null) {
+                    image(scaledBackForAi)
+                    text(CARD_ANALYSIS_PROMPT + DUAL_SIDE_CONDITION_PROMPT)
+                } else {
+                    text(CARD_ANALYSIS_PROMPT)
+                }
             }
             val jsonText = runWithFallback { model ->
                 val buffer = StringBuilder()
@@ -164,6 +198,9 @@ class CardAiAnalyzer {
         } finally {
             if (scaledForAi != bitmap) {
                 scaledForAi.recycle()
+            }
+            if (scaledBackForAi != null && scaledBackForAi != backBitmap) {
+                scaledBackForAi.recycle()
             }
         }
     }
@@ -232,21 +269,15 @@ class CardAiAnalyzer {
             }
         }
 
-        val rawListingTitle = json.optString("listingTitle").trim()
-        val listingTitle = rawListingTitle.ifBlank {
-            buildString {
-                append(releaseYear)
-                append(" ")
-                append(sportOrGame)
-                append(" ")
-                append(cardSet)
-                append(" ")
-                append(characterOrPlayer)
-                if (cardNumber.isNotBlank()) append(" #$cardNumber")
-                append(" ")
-                append(condition.label)
-            }.trim().take(80)
-        }
+        val variant = json.optString("variant").trim()
+        val rarity = json.optString("rarity").trim()
+        val language = json.optString("language").trim().ifBlank { "English" }
+        val gradingCompany = json.optString("gradingCompany").trim().ifBlank { "Raw" }
+        val gradeScore = json.optString("gradeScore").trim().takeUnless {
+            it.equals("N/A", ignoreCase = true) || gradingCompany.equals("Raw", ignoreCase = true)
+        }.orEmpty()
+        val team = json.optString("team").trim()
+        val isRookieOrAuto = json.optBoolean("isRookieOrAuto", false)
 
         val estCents = parseUsdToCents(json.optDouble("estimatedPriceUsd", 0.0))
         val rawLow = parseUsdToCents(json.optDouble("estimatedLowUsd", 0.0))
@@ -265,6 +296,31 @@ class CardAiAnalyzer {
             .takeIf { it in setOf("High", "Medium", "Low") }
             ?: if (estCents > 0L) "Medium" else ""
 
+        val expertInput = ListingExpertInput(
+            name = characterOrPlayer,
+            cardSet = cardSet,
+            releaseYear = releaseYear,
+            cardNumber = cardNumber,
+            category = category,
+            sportOrGame = sportOrGame,
+            condition = condition,
+            rarity = rarity,
+            variantOrParallel = variant,
+            language = language,
+            gradingCompany = gradingCompany,
+            gradeScore = gradeScore,
+            team = team,
+            isRookieOrAuto = isRookieOrAuto,
+            estimatedPriceCents = estCents,
+            priceConfidence = confidence,
+        )
+        val rawListingTitle = json.optString("listingTitle").trim()
+        val listingTitle = if (ListingExpertRules.needsTitleCleanup(rawListingTitle)) {
+            ListingExpertRules.buildOptimizedTitle(expertInput)
+        } else {
+            ListingExpertRules.sanitizeTitle(rawListingTitle)
+        }
+
         return AiCardAnalysis(
             characterOrPlayer = characterOrPlayer,
             cardSet = cardSet,
@@ -280,6 +336,13 @@ class CardAiAnalyzer {
             estimatedHighCents = highCents,
             priceConfidence = confidence,
             listingTitle = listingTitle,
+            variant = variant,
+            rarity = rarity,
+            language = language,
+            gradingCompany = gradingCompany,
+            gradeScore = gradeScore,
+            team = team,
+            isRookieOrAuto = isRookieOrAuto,
         )
     }
 

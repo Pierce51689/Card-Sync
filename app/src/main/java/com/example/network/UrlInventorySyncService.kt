@@ -3,6 +3,7 @@ package com.example.network
 import com.example.export.CsvAndShareExporter
 import com.example.export.ImportedWorkbookData
 import com.example.util.SafeFileReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -90,7 +91,7 @@ class UrlInventorySyncService {
                 quantityHint = qtyHint,
                 summary = summaryParts.joinToString(" • ").take(240),
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun executeSafeGet(initialUrl: String): Triple<String, String, Int> {

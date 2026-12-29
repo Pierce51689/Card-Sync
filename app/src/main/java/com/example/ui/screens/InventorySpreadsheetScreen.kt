@@ -156,6 +156,9 @@ fun InventorySpreadsheetScreen(
     onOneClickCrossListCard: (TradingCard) -> Unit = {},
     onOneClickCrossListBatch: (List<TradingCard>) -> Unit = {},
     onOpenPhotoVault: () -> Unit = {},
+    hasMoreLinkedUrls: Boolean = false,
+    isLoadingMoreLinkedUrls: Boolean = false,
+    onLoadMoreLinkedUrls: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -424,6 +427,9 @@ fun InventorySpreadsheetScreen(
         LinkedUrlsTrackerDialog(
             linkedUrls = linkedUrls,
             syncingUrlIds = syncingUrlIds,
+            hasMoreUrls = hasMoreLinkedUrls,
+            isLoadingMore = isLoadingMoreLinkedUrls,
+            onLoadMore = onLoadMoreLinkedUrls,
             onDismiss = { showLinkedUrls = false },
             onAddUrl = onAddLinkedUrl,
             onSyncUrl = onSyncLinkedUrl,

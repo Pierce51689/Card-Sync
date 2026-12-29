@@ -146,6 +146,7 @@ fun CollectionScreen(
     onOpenInSpreadsheet: (TradingCard) -> Unit,
     onDeleteCard: (String) -> Unit,
     onNotifyMessage: (String) -> Unit,
+    serverTotalCards: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -335,7 +336,8 @@ fun CollectionScreen(
                                 )
                                 CollectionHeroStat(
                                     label = stringResource(R.string.collection_stat_unique),
-                                    value = summary.uniqueCount.toString(),
+                                    value = (serverTotalCards?.coerceAtLeast(summary.uniqueCount.toLong())
+                                        ?: summary.uniqueCount.toLong()).toString(),
                                     modifier = Modifier.weight(1f),
                                 )
                                 CollectionHeroStat(

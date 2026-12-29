@@ -117,6 +117,16 @@ data class ScanDraftState(
     val estimatedHighCents: Long = 0L,
     val priceConfidence: String = "",
     val isSavingPhoto: Boolean = false,
+    val variant: String = "",
+    val rarity: String = "",
+    val language: String = "English",
+    val gradingCompany: String = "Raw",
+    val gradeScore: String = "",
+    val team: String = "",
+    val isRookieOrAuto: Boolean = false,
+    val isProcessingBackImage: Boolean = false,
+    val backSourceUri: Uri? = null,
+    val backProcessedImage: ProcessedCardImage? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -140,7 +150,6 @@ class CardSyncViewModel(
 
     private val extraPagedCards = MutableStateFlow<List<TradingCard>>(emptyList())
     private var nextCursor: DocumentSnapshot? = null
-    private var hasSeededCursor = false
 
     private val _hasMoreCards = MutableStateFlow(false)
     val hasMoreCards: StateFlow<Boolean> = _hasMoreCards.asStateFlow()
@@ -148,12 +157,14 @@ class CardSyncViewModel(
     private val _isLoadingMoreCards = MutableStateFlow(false)
     val isLoadingMoreCards: StateFlow<Boolean> = _isLoadingMoreCards.asStateFlow()
 
+    private val _totalCardCount = MutableStateFlow<Long?>(null)
+    val totalCardCount: StateFlow<Long?> = _totalCardCount.asStateFlow()
+
     private val cardsWindowState: StateFlow<UiState<CardsWindow>> = repository.observeCardsWindow(currentUserId)
         .onEach { window ->
-            if (!hasSeededCursor) {
+            if (extraPagedCards.value.isEmpty()) {
                 nextCursor = window.lastSnapshot
-                _hasMoreCards.value = window.hasMore
-                hasSeededCursor = true
+                _hasMoreCards.value = window.hasMore && window.lastSnapshot != null
             }
         }
         .map<CardsWindow, UiState<CardsWindow>> { UiState.Success(it) }
@@ -277,6 +288,15 @@ class CardSyncViewModel(
         viewModelScope.launch {
             repository.ensureUserProfile(displayName)
         }
+        refreshTotalCardCount()
+    }
+
+    fun refreshTotalCardCount() {
+        viewModelScope.launch {
+            repository.fetchCardCount(currentUserId).onSuccess { count ->
+                _totalCardCount.value = count
+            }
+        }
     }
 
     fun clearBanner() {
@@ -384,7 +404,16 @@ class CardSyncViewModel(
                         )
                     }
                     try {
-                        runAiAndPriceLookup(processed.studioBitmap)
+                        val backBmp = _scanDraft.value.backProcessedImage?.let { backImg ->
+                            withContext(Dispatchers.IO) {
+                                imageProcessor.loadBitmapFromPathOrBase64(backImg.localPath, backImg.thumbnailBase64, maxDim = 1600)
+                            }
+                        }
+                        try {
+                            runAiAndPriceLookup(processed.studioBitmap, backBmp)
+                        } finally {
+                            if (backBmp != null && !backBmp.isRecycled) backBmp.recycle()
+                        }
                     } finally {
                         if (!processed.studioBitmap.isRecycled) {
                             processed.studioBitmap.recycle()
@@ -400,6 +429,81 @@ class CardSyncViewModel(
                         )
                     }
                 }
+            )
+        }
+    }
+
+    fun processBackCardPhoto(uri: Uri, context: android.content.Context? = null) {
+        viewModelScope.launch {
+            _scanDraft.update {
+                it.copy(
+                    isProcessingBackImage = true,
+                    backSourceUri = uri,
+                    errorMessage = null,
+                    aiStatusMessage = "Framing back photo for dual-side condition check…",
+                )
+            }
+            val durableUri = if (context != null && !uri.scheme.equals("file", ignoreCase = true)) {
+                withContext(Dispatchers.IO) {
+                    SafeFileReader.stageToCacheFileUri(context, uri, "single_intake")
+                } ?: uri
+            } else {
+                uri
+            }
+            val padding = _scanDraft.value.cropPaddingFraction
+            imageProcessor.processCardUri(durableUri, padding).fold(
+                onSuccess = { backProcessed ->
+                    _scanDraft.update {
+                        it.copy(
+                            isProcessingBackImage = false,
+                            backSourceUri = durableUri,
+                            backProcessedImage = backProcessed,
+                            isAnalyzingAi = it.processedImage != null,
+                            aiStatusMessage = if (it.processedImage != null) {
+                                "Re-checking condition & details using front + back photos…"
+                            } else {
+                                "Back photo ready. Add front photo to identify card."
+                            },
+                        )
+                    }
+                    val frontImg = _scanDraft.value.processedImage
+                    if (frontImg != null) {
+                        val frontBmp = withContext(Dispatchers.IO) {
+                            imageProcessor.loadBitmapFromPathOrBase64(frontImg.localPath, frontImg.thumbnailBase64, maxDim = 1600)
+                        }
+                        if (frontBmp != null) {
+                            try {
+                                runAiAndPriceLookup(frontBmp, backProcessed.studioBitmap)
+                            } finally {
+                                if (!frontBmp.isRecycled) frontBmp.recycle()
+                                if (!backProcessed.studioBitmap.isRecycled) backProcessed.studioBitmap.recycle()
+                            }
+                        } else if (!backProcessed.studioBitmap.isRecycled) {
+                            backProcessed.studioBitmap.recycle()
+                        }
+                    } else if (!backProcessed.studioBitmap.isRecycled) {
+                        backProcessed.studioBitmap.recycle()
+                    }
+                },
+                onFailure = { err ->
+                    _scanDraft.update {
+                        it.copy(
+                            isProcessingBackImage = false,
+                            errorMessage = err.localizedMessage ?: "Failed to crop and frame back photo.",
+                            aiStatusMessage = null,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearBackCardPhoto() {
+        _scanDraft.update {
+            it.copy(
+                backSourceUri = null,
+                backProcessedImage = null,
+                isProcessingBackImage = false,
             )
         }
     }
@@ -423,8 +527,8 @@ class CardSyncViewModel(
         }
     }
 
-    private suspend fun runAiAndPriceLookup(bitmap: Bitmap) {
-        val aiResult = aiAnalyzer.analyzeCardImage(bitmap)
+    private suspend fun runAiAndPriceLookup(bitmap: Bitmap, backBitmap: Bitmap? = null) {
+        val aiResult = aiAnalyzer.analyzeCardImage(bitmap, backBitmap)
         aiResult.fold(
             onSuccess = { analysis ->
                 applyAiAnalysisToDraft(analysis)
@@ -508,6 +612,13 @@ class CardSyncViewModel(
                 estimatedLowCents = analysis.estimatedLowCents,
                 estimatedHighCents = analysis.estimatedHighCents,
                 priceConfidence = analysis.priceConfidence,
+                variant = analysis.variant,
+                rarity = analysis.rarity,
+                language = analysis.language,
+                gradingCompany = draft.detectedSlab?.grader?.code ?: analysis.gradingCompany,
+                gradeScore = analysis.gradeScore,
+                team = analysis.team,
+                isRookieOrAuto = analysis.isRookieOrAuto,
                 aiStatusMessage = "AI identified: ${analysis.formattedDescription}",
                 marketStatusMessage = aiValuation?.statusMessage ?: draft.marketStatusMessage,
             )
@@ -698,6 +809,7 @@ class CardSyncViewModel(
             _scanDraft.update { it.copy(isSaving = true, errorMessage = null) }
             repository.addCard(card, valuation).fold(
                 onSuccess = { newCardId ->
+                    refreshTotalCardCount()
                     _scanDraft.update {
                         it.copy(
                             isSaving = false,
@@ -789,6 +901,7 @@ class CardSyncViewModel(
             _scanDraft.update { it.copy(isSaving = true, errorMessage = null) }
             repository.addCard(card, valuation).fold(
                 onSuccess = { newCardId ->
+                    refreshTotalCardCount()
                     val workingCard = card.copy(id = newCardId)
                     var syncedCount = 0
                     val directPlatforms = selectedList.mapNotNull { MarketplacePlatform.fromCode(it) }
@@ -1048,6 +1161,7 @@ class CardSyncViewModel(
                 onSuccess = {
                     extraPagedCards.update { existing -> existing.filterNot { it.id == cardId } }
                     if (_selectedCardId.value == cardId) _selectedCardId.value = null
+                    refreshTotalCardCount()
                     _bannerMessage.value = "Removed card from inventory"
                 },
                 onFailure = { err ->
@@ -1101,6 +1215,7 @@ class CardSyncViewModel(
                         .toSet()
                     val toAdd = imported.filter { it.shopifyProductId !in existingIds }
                     val addedCount = repository.addCardsBatch(toAdd).map { it.size }.getOrDefault(0)
+                    if (addedCount > 0) refreshTotalCardCount()
                     _isBusyGlobalSync.value = false
                     _bannerMessage.value = "Imported $addedCount new card(s) from Shopify (${imported.size} fetched)."
                 },

@@ -187,10 +187,10 @@ internal fun CameraAnalyticsDialog(
                                             "unknown max JPEG"
                                         },
                                 )
+                                val minFocusCm = sensor.minFocusDistanceCm
                                 val focusLabel = when {
                                     sensor.hasFixedFocusLens -> "Fixed focus"
-                                    sensor.minFocusDistanceCm != null ->
-                                        "Min ~${sensor.minFocusDistanceCm!!.roundToInt()} cm"
+                                    minFocusCm != null -> "Min ~${minFocusCm.roundToInt()} cm"
                                     else -> if (sensor.supportsContinuousPictureAf) "Continuous AF" else "Standard AF"
                                 }
                                 MetricRow(label = "Lens Focus", value = focusLabel)

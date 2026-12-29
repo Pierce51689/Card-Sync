@@ -35,6 +35,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.data.LinkedUrlsWindow
+import com.google.firebase.firestore.DocumentSnapshot
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import java.util.Locale
 
 private const val SHEET_STOP_TIMEOUT_MS = 5000L
@@ -62,12 +66,58 @@ class SpreadsheetViewModel(
             SheetWorkspaceConfig(id = SheetWorkspaceConfig.DEFAULT_DOC_ID, userId = currentUserId),
         )
 
-    val linkedUrls: StateFlow<List<LinkedInventoryUrl>> = sheetRepository.observeLinkedUrls(currentUserId)
+    private val extraPagedUrls = MutableStateFlow<List<LinkedInventoryUrl>>(emptyList())
+    private var nextUrlsCursor: DocumentSnapshot? = null
+
+    private val _hasMoreLinkedUrls = MutableStateFlow(false)
+    val hasMoreLinkedUrls: StateFlow<Boolean> = _hasMoreLinkedUrls.asStateFlow()
+
+    private val _isLoadingMoreLinkedUrls = MutableStateFlow(false)
+    val isLoadingMoreLinkedUrls: StateFlow<Boolean> = _isLoadingMoreLinkedUrls.asStateFlow()
+
+    private val linkedUrlsWindow: StateFlow<LinkedUrlsWindow> = sheetRepository.observeLinkedUrlsWindow(currentUserId)
+        .onEach { window ->
+            if (extraPagedUrls.value.isEmpty()) {
+                nextUrlsCursor = window.lastSnapshot
+                _hasMoreLinkedUrls.value = window.hasMore && window.lastSnapshot != null
+            }
+        }
         .catch { error ->
             unwrapError(error)
-            emit(emptyList())
+            emit(LinkedUrlsWindow())
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SHEET_STOP_TIMEOUT_MS), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SHEET_STOP_TIMEOUT_MS), LinkedUrlsWindow())
+
+    val linkedUrls: StateFlow<List<LinkedInventoryUrl>> = combine(linkedUrlsWindow, extraPagedUrls) { window, extra ->
+        (window.urls + extra).distinctBy { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(SHEET_STOP_TIMEOUT_MS), emptyList())
+
+    fun loadMoreLinkedUrls() {
+        if (_isLoadingMoreLinkedUrls.value || !_hasMoreLinkedUrls.value) return
+        val cursor = nextUrlsCursor ?: linkedUrlsWindow.value.lastSnapshot ?: run {
+            _hasMoreLinkedUrls.value = false
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingMoreLinkedUrls.value = true
+            try {
+                sheetRepository.fetchMoreLinkedUrls(currentUserId, cursor).fold(
+                    onSuccess = { page ->
+                        nextUrlsCursor = page.lastSnapshot ?: cursor
+                        _hasMoreLinkedUrls.value = page.hasMore && page.lastSnapshot != null
+                        if (page.urls.isNotEmpty()) {
+                            extraPagedUrls.update { existing -> (existing + page.urls).distinctBy { it.id } }
+                        }
+                    },
+                    onFailure = { err ->
+                        _bannerMessage.value = err.localizedMessage ?: "Failed to load more linked URLs."
+                    },
+                )
+            } finally {
+                _isLoadingMoreLinkedUrls.value = false
+            }
+        }
+    }
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -454,7 +504,9 @@ class SpreadsheetViewModel(
 
     fun deleteLinkedUrl(linkId: String) {
         viewModelScope.launch {
-            sheetRepository.deleteLinkedUrl(linkId)
+            sheetRepository.deleteLinkedUrl(linkId).onSuccess {
+                extraPagedUrls.update { existing -> existing.filterNot { it.id == linkId } }
+            }
         }
     }
 

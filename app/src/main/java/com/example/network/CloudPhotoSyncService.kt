@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.model.PhotoCloudProvider
 import com.example.util.SafeFileReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -123,7 +124,7 @@ class CloudPhotoSyncService(
                 throw IllegalStateException("Google Photos error (${resp.code}): ${extractJsonError(resp.bodyText)}")
             }
             parseGooglePhotosList(resp.bodyText)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun uploadToGooglePhotos(
@@ -198,7 +199,7 @@ class CloudPhotoSyncService(
                 height = dims.second,
                 sizeBytes = sourceFile.length(),
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun ensureGooglePhotosAlbum(token: String, title: String): String? {
@@ -264,7 +265,7 @@ class CloudPhotoSyncService(
                 throw IllegalStateException("OneDrive Graph error (${resp.code}): ${extractJsonError(resp.bodyText)}")
             }
             parseOneDriveList(resp.bodyText)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun uploadToOneDrivePhotos(
@@ -306,7 +307,7 @@ class CloudPhotoSyncService(
                 height = dims.second,
                 sizeBytes = json.optLong("size", sourceFile.length()),
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     // -------------------------------------------------------------------------
@@ -372,7 +373,7 @@ class CloudPhotoSyncService(
                     throw IllegalStateException("iCloud webasseturls returned HTTP ${assetResp.code}.")
                 }
                 parseICloudWebstreamAndAssets(streamJson, JSONObject(assetResp.bodyText), albumTitle)
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     // -------------------------------------------------------------------------
@@ -438,7 +439,7 @@ class CloudPhotoSyncService(
                 height = if (dims.second > 0L) dims.second else item.height,
                 sizeBytes = outFile.length(),
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun stageSafOrPickerUri(
@@ -462,7 +463,7 @@ class CloudPhotoSyncService(
                 height = dims.second,
                 sizeBytes = materialized.file.length(),
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     companion object {

@@ -20,6 +20,7 @@ import androidx.core.graphics.scale
 import androidx.core.graphics.withClip
 import androidx.exifinterface.media.ExifInterface
 import com.example.util.SafeFileReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -209,7 +210,7 @@ class CardImageProcessor(private val context: Context) {
                 sourceWidth = metadata.width,
                 sourceHeight = metadata.height,
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     fun loadBitmapFromPathOrBase64(
