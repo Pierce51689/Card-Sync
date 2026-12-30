@@ -977,8 +977,14 @@ class CardSyncViewModel(
             val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
             priceService.fetchLiveValuation(query, category, card.sportOrGame).fold(
                 onSuccess = { valuation ->
-                    repository.updateCardPriceAndListings(card = card, newValuation = valuation)
-                    _bannerMessage.value = "Updated ${card.title}: ${valuation.statusMessage}"
+                    repository.updateCardPriceAndListings(card = card, newValuation = valuation).fold(
+                        onSuccess = {
+                            _bannerMessage.value = "Updated ${card.title}: ${valuation.statusMessage}"
+                        },
+                        onFailure = { err ->
+                            _bannerMessage.value = err.localizedMessage ?: "Failed to save updated market price."
+                        },
+                    )
                 },
                 onFailure = { err ->
                     _bannerMessage.value = err.localizedMessage ?: "Unable to fetch live market comps."
@@ -1023,16 +1029,20 @@ class CardSyncViewModel(
             try {
                 if (platform.supportsDirectApi) {
                     val outcome = crossListService.crossListSingle(card, platform)
-                    repository.recordCrossListing(
+                    val recordRes = repository.recordCrossListing(
                         card = card,
                         platformCode = platform.code,
                         status = outcome.status,
                         externalListingId = outcome.externalListingId,
                         externalUrl = outcome.externalUrl,
                     )
-                    _bannerMessage.value = outcome.message.ifBlank {
-                        if (outcome.success) "Cross-listed ${card.title} to ${platform.displayName}"
-                        else "Cross-list failed for ${platform.displayName}"
+                    _bannerMessage.value = if (recordRes.isFailure) {
+                        recordRes.exceptionOrNull()?.localizedMessage ?: "Failed to save ${platform.displayName} listing record."
+                    } else {
+                        outcome.message.ifBlank {
+                            if (outcome.success) "Cross-listed ${card.title} to ${platform.displayName}"
+                            else "Cross-list failed for ${platform.displayName}"
+                        }
                     }
                 } else {
                     repository.recordCrossListing(
@@ -1040,8 +1050,14 @@ class CardSyncViewModel(
                         platformCode = platform.code,
                         status = "LISTED",
                         externalUrl = platform.webUrl,
+                    ).fold(
+                        onSuccess = {
+                            _bannerMessage.value = "Cross-listed ${card.title} to ${platform.displayName}"
+                        },
+                        onFailure = { err ->
+                            _bannerMessage.value = err.localizedMessage ?: "Failed to record ${platform.displayName} listing."
+                        },
                     )
-                    _bannerMessage.value = "Cross-listed ${card.title} to ${platform.displayName}"
                 }
             } finally {
                 _crossListingCardIds.update { it - card.id }
@@ -1088,7 +1104,7 @@ class CardSyncViewModel(
                     successCount == outcomes.size ->
                         "1-Click cross-listed \"${card.title}\" live across all $successCount API marketplaces!"
                     successCount > 0 ->
-                        "Cross-listed \"$successCount/${outcomes.size}\" APIs for ${card.title}. ${firstFailureMsg.orEmpty()}"
+                        "Cross-listed $successCount/${outcomes.size} APIs for ${card.title}. ${firstFailureMsg.orEmpty()}"
                     else ->
                         firstFailureMsg ?: "Configure marketplace API tokens in AI Studio Secrets to cross-list."
                 }
@@ -1109,49 +1125,57 @@ class CardSyncViewModel(
             var totalSucceeded = 0
             var totalAttempted = 0
             var firstFailure: String? = null
-
-            for (card in eligible) {
-                _crossListingCardIds.update { it + card.id }
-                try {
-                    val targets = crossListService.eligibleDirectApiPlatforms(card)
-                    val outcomes = crossListService.crossListToAllDirectPlatforms(card, targets)
-                    val entries = outcomes.map { outcome ->
-                        totalAttempted++
-                        if (outcome.success) {
-                            totalSucceeded++
-                        } else if (firstFailure == null) {
-                            firstFailure = "${outcome.platform.displayName}: ${outcome.message}"
+            try {
+                for (card in eligible) {
+                    _crossListingCardIds.update { it + card.id }
+                    try {
+                        val targets = crossListService.eligibleDirectApiPlatforms(card)
+                        val outcomes = crossListService.crossListToAllDirectPlatforms(card, targets)
+                        val entries = outcomes.map { outcome ->
+                            totalAttempted++
+                            if (outcome.success) {
+                                totalSucceeded++
+                            } else if (firstFailure == null) {
+                                firstFailure = "${outcome.platform.displayName}: ${outcome.message}"
+                            }
+                            CrossListingWriteEntry(
+                                platformCode = outcome.platform.code,
+                                status = outcome.status,
+                                externalListingId = outcome.externalListingId,
+                                externalUrl = outcome.externalUrl,
+                            )
                         }
-                        CrossListingWriteEntry(
-                            platformCode = outcome.platform.code,
-                            status = outcome.status,
-                            externalListingId = outcome.externalListingId,
-                            externalUrl = outcome.externalUrl,
-                        )
+                        if (entries.isNotEmpty()) {
+                            repository.recordCrossListingsBatch(card = card, entries = entries)
+                        }
+                    } finally {
+                        _crossListingCardIds.update { it - card.id }
                     }
-                    if (entries.isNotEmpty()) {
-                        repository.recordCrossListingsBatch(card = card, entries = entries)
-                    }
-                } finally {
-                    _crossListingCardIds.update { it - card.id }
                 }
-            }
-            _isBusyGlobalSync.value = false
-            _bannerMessage.value = when {
-                totalSucceeded == totalAttempted ->
-                    "1-Click batch complete: $totalSucceeded marketplace listings published!"
-                totalSucceeded > 0 ->
-                    "Batch synced $totalSucceeded/$totalAttempted listings. ${firstFailure.orEmpty()}"
-                else ->
-                    firstFailure ?: "Configure marketplace API keys in AI Studio Secrets for 1-click publishing."
+                _bannerMessage.value = when {
+                    totalSucceeded == totalAttempted ->
+                        "1-Click batch complete: $totalSucceeded marketplace listings published!"
+                    totalSucceeded > 0 ->
+                        "Batch synced $totalSucceeded/$totalAttempted listings. ${firstFailure.orEmpty()}"
+                    else ->
+                        firstFailure ?: "Configure marketplace API keys in AI Studio Secrets for 1-click publishing."
+                }
+            } finally {
+                _isBusyGlobalSync.value = false
             }
         }
     }
 
     fun updateCardStatus(card: TradingCard, status: ListingStatus) {
         viewModelScope.launch {
-            repository.updateCardPriceAndListings(card = card, newStatus = status)
-            _bannerMessage.value = "Updated status to ${status.name}"
+            repository.updateCardPriceAndListings(card = card, newStatus = status).fold(
+                onSuccess = {
+                    _bannerMessage.value = "Updated status to ${status.name}"
+                },
+                onFailure = { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Failed to update status."
+                },
+            )
         }
     }
 
@@ -1182,25 +1206,30 @@ class CardSyncViewModel(
             _isBusyGlobalSync.value = true
             var updated = 0
             var lastError: String? = null
-            for (card in currentCards.filter { it.listingStatus != ListingStatus.SOLD.name }) {
-                val category = CardCategory.fromLabel(card.category)
-                val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
-                val res = priceService.fetchLiveValuation(query, category, card.sportOrGame)
-                res.fold(
-                    onSuccess = { valuation ->
-                        repository.updateCardPriceAndListings(card = card, newValuation = valuation)
-                        updated++
-                    },
-                    onFailure = { err ->
-                        lastError = err.localizedMessage
-                    }
-                )
-            }
-            _isBusyGlobalSync.value = false
-            _bannerMessage.value = if (updated > 0) {
-                "Daily median sync updated $updated card(s)."
-            } else {
-                lastError ?: "Configure EBAY_OAUTH_TOKEN / TCGPLAYER_BEARER_TOKEN in AI Studio Secrets for automated scraping."
+            try {
+                for (card in currentCards.filter { it.listingStatus != ListingStatus.SOLD.name }) {
+                    val category = CardCategory.fromLabel(card.category)
+                    val query = "${card.characterOrPlayer} ${card.releaseYear} ${card.cardSet} ${card.cardNumber}".trim()
+                    val res = priceService.fetchLiveValuation(query, category, card.sportOrGame)
+                    res.fold(
+                        onSuccess = { valuation ->
+                            repository.updateCardPriceAndListings(card = card, newValuation = valuation).fold(
+                                onSuccess = { updated++ },
+                                onFailure = { err -> lastError = err.localizedMessage ?: "Failed to save updated price." },
+                            )
+                        },
+                        onFailure = { err ->
+                            lastError = err.localizedMessage
+                        }
+                    )
+                }
+                _bannerMessage.value = if (updated > 0) {
+                    "Daily median sync updated $updated card(s)."
+                } else {
+                    lastError ?: "Configure EBAY_OAUTH_TOKEN / TCGPLAYER_BEARER_TOKEN in AI Studio Secrets for automated scraping."
+                }
+            } finally {
+                _isBusyGlobalSync.value = false
             }
         }
     }
@@ -1208,22 +1237,32 @@ class CardSyncViewModel(
     fun importFromShopifyStore() {
         viewModelScope.launch {
             _isBusyGlobalSync.value = true
-            priceService.importShopifyProducts(currentUserId).fold(
-                onSuccess = { imported ->
-                    val existingIds = ((cardsState.value as? UiState.Success)?.data ?: emptyList())
-                        .mapNotNull { it.shopifyProductId.takeIf(String::isNotBlank) }
-                        .toSet()
-                    val toAdd = imported.filter { it.shopifyProductId !in existingIds }
-                    val addedCount = repository.addCardsBatch(toAdd).map { it.size }.getOrDefault(0)
-                    if (addedCount > 0) refreshTotalCardCount()
-                    _isBusyGlobalSync.value = false
-                    _bannerMessage.value = "Imported $addedCount new card(s) from Shopify (${imported.size} fetched)."
-                },
-                onFailure = { err ->
-                    _isBusyGlobalSync.value = false
-                    _bannerMessage.value = err.localizedMessage ?: "Shopify import failed."
-                }
-            )
+            try {
+                priceService.importShopifyProducts(currentUserId).fold(
+                    onSuccess = { imported ->
+                        val existingIds = ((cardsState.value as? UiState.Success)?.data ?: emptyList())
+                            .mapNotNull { it.shopifyProductId.takeIf(String::isNotBlank) }
+                            .toSet()
+                        val toAdd = imported
+                            .filter { it.shopifyProductId.isBlank() || it.shopifyProductId !in existingIds }
+                            .distinctBy { it.shopifyProductId.ifBlank { it.title } }
+                        repository.addCardsBatch(toAdd).fold(
+                            onSuccess = { createdIds ->
+                                if (createdIds.isNotEmpty()) refreshTotalCardCount()
+                                _bannerMessage.value = "Imported ${createdIds.size} new card(s) from Shopify (${imported.size} fetched)."
+                            },
+                            onFailure = { err ->
+                                _bannerMessage.value = err.localizedMessage ?: "Failed to save imported Shopify cards."
+                            },
+                        )
+                    },
+                    onFailure = { err ->
+                        _bannerMessage.value = err.localizedMessage ?: "Shopify import failed."
+                    }
+                )
+            } finally {
+                _isBusyGlobalSync.value = false
+            }
         }
     }
 
@@ -1264,13 +1303,31 @@ class CardSyncViewModel(
     }
 
     private fun parseDollarListToCents(raw: String): List<Long> =
-        raw.split(",", "\n", ";", " ")
-            .mapNotNull { token ->
-                val cleaned = token.trim().removePrefix("$")
-                if (cleaned.isBlank()) null else cleaned.toDoubleOrNull()?.let { Math.round(it * 100.0) }
+        raw.split("\n", ";", " ")
+            .flatMap { segment ->
+                // Preserve thousands separators like "1,250.00" while still splitting comma-separated comps.
+                val trimmed = segment.trim().trimEnd(',')
+                if (Regex("^\\$?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?$").matches(trimmed)) {
+                    listOf(trimmed)
+                } else {
+                    segment.split(",")
+                }
             }
-            .filter { it > 0L }
+            .mapNotNull { token ->
+                val cleaned = token.trim().removePrefix("$").replace(",", "")
+                if (cleaned.isBlank()) {
+                    null
+                } else {
+                    cleaned.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                        ?.let { Math.round(it * 100.0).coerceIn(1L, 1_000_000_000L) }
+                }
+            }
 
     private fun parseDollarToCents(raw: String): Long =
-        raw.trim().removePrefix("$").toDoubleOrNull()?.let { Math.round(it * 100.0) }?.coerceAtLeast(0L) ?: 0L
+        raw.trim().removePrefix("$").replace(",", "")
+            .toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { Math.round(it * 100.0).coerceIn(1L, 1_000_000_000L) }
+            ?: 0L
 }

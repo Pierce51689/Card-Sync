@@ -162,7 +162,8 @@ class AiAgentViewModel(
             )
         }
 
-        activeJob = viewModelScope.launch {
+        var launchedJob: Job? = null
+        launchedJob = viewModelScope.launch {
             var prepared: EncodedAttachment? = null
             try {
                 if (photoUri != null) {
@@ -240,10 +241,13 @@ class AiAgentViewModel(
                 )
             } finally {
                 prepared?.bitmap?.let { if (!it.isRecycled) it.recycle() }
-                activeJob = null
-                _uiState.update { it.copy(isRunning = false, activeStatusLine = "", streamingPreview = "") }
+                if (activeJob === launchedJob) {
+                    activeJob = null
+                    _uiState.update { it.copy(isRunning = false, activeStatusLine = "", streamingPreview = "") }
+                }
             }
         }
+        activeJob = launchedJob
     }
 
     private fun appendAssistantMessage(message: AgentMessage, addedTokens: Int) {

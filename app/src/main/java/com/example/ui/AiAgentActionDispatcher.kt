@@ -39,15 +39,20 @@ fun dispatchAgentAction(
         val coord = parseCellRef(action.cellRef)
         val columns = WorkbookEvaluator.buildColumns(sheetConfig)
         val col = coord?.let { columns.getOrNull(it.col) }
-        val targetCard = coord?.let { filteredCards.getOrNull(it.row - 2) } ?: selectedCard
-        val rowNum = coord?.row?.takeIf { it >= 2 } ?: 2
-        if (coord == null || col == null || targetCard == null) {
-            sheetViewModel.notifyMessage("Add or select a card row in the Spreadsheet before setting ${action.cellRef}.")
+        if (coord != null && coord.row < 2) {
+            sheetViewModel.notifyMessage("Row 1 is the header row. Choose row 2 or lower for ${action.cellRef}.")
             false
         } else {
-            sheetViewModel.commitCellEdit(targetCard, col, rowNum, action.formula)
-            sheetViewModel.notifyMessage("Applied ${action.formula} to ${action.cellRef}.")
-            true
+            val targetCard = coord?.let { filteredCards.getOrNull(it.row - 2) } ?: selectedCard
+            val rowNum = coord?.row ?: 2
+            if (coord == null || col == null || targetCard == null) {
+                sheetViewModel.notifyMessage("Add or select a card row in the Spreadsheet before setting ${action.cellRef}.")
+                false
+            } else {
+                sheetViewModel.commitCellEdit(targetCard, col, rowNum, action.formula)
+                sheetViewModel.notifyMessage("Applied ${action.formula} to ${action.cellRef}.")
+                true
+            }
         }
     }
     is AgentAction.UpdateCardDescription -> {
@@ -84,14 +89,14 @@ fun dispatchAgentAction(
             title = action.title,
             characterOrPlayer = action.character,
             cardSet = action.cardSet,
-            releaseYear = action.year,
+            releaseYear = action.year.coerceIn(1850L, 2100L),
             cardNumber = action.cardNumber,
             condition = CardCondition.fromLabel(action.condition).label,
             category = CardCategory.fromLabel(action.category).label,
             sportOrGame = action.game,
             formattedDescription = action.description,
             tags = action.tags,
-            quantity = action.qty,
+            quantity = action.qty.coerceIn(0L, 100_000L),
             costBasisCents = action.costDollars.toRoundedCents(),
             listedPriceCents = action.askDollars.toRoundedCents(),
             medianPriceCents = action.askDollars.toRoundedCents(),
@@ -136,4 +141,4 @@ fun dispatchAgentAction(
 }
 
 private fun Double.toRoundedCents(): Long =
-    Math.round(this * 100.0).coerceIn(0L, 1_000_000_000L)
+    if (!isFinite() || this <= 0.0) 0L else Math.round(this * 100.0).coerceIn(0L, 1_000_000_000L)
