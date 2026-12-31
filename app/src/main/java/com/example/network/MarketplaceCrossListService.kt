@@ -33,10 +33,20 @@ data class EbayBusinessPolicyEntry(
     val isDefault: Boolean = false,
 )
 
+data class EbayInventoryLocationEntry(
+    val merchantLocationKey: String,
+    val name: String,
+    val status: String = "ENABLED",
+    val addressSummary: String = "",
+    val isEnabled: Boolean = true,
+)
+
 data class EbayBusinessPoliciesLookup(
     val fulfillmentPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
     val paymentPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
     val returnPolicies: List<EbayBusinessPolicyEntry> = emptyList(),
+    val inventoryLocations: List<EbayInventoryLocationEntry> = emptyList(),
+    val marketplaceId: String = "EBAY_US",
     val partialError: String? = null,
 )
 
@@ -160,21 +170,23 @@ class MarketplaceCrossListService(
                 message = "Set EBAY_OAUTH_TOKEN in AI Studio Secrets for 1-click eBay Inventory API cross-listing.",
             )
         }
-        if (!ApiCredentialsConfig.isConfiguredValue(credentials.ebayLocationKey)) {
-            return CrossListOutcome(
-                platform = MarketplacePlatform.EBAY,
-                success = false,
-                status = "ERROR",
-                message = "Set EBAY_MERCHANT_LOCATION_KEY in AI Studio Secrets before publishing an eBay offer.",
-            )
-        }
         val priceCents = effectivePriceCents(card)
             ?: return missingPriceOutcome(MarketplacePlatform.EBAY)
         if (card.quantity <= 0L) {
             return outOfStockOutcome(MarketplacePlatform.EBAY)
         }
         return try {
-            val bearer = "Bearer ${credentials.ebayToken}"
+            val bearer = "Bearer ${normalizeEbayBearerToken(credentials.ebayToken)}"
+            val configuredLocationKey = credentials.ebayLocationKey.trim()
+                .takeIf { ApiCredentialsConfig.isConfiguredValue(it) }
+            val locationKey = configuredLocationKey ?: resolveDefaultLocationKey(bearer)
+                ?: return CrossListOutcome(
+                    platform = MarketplacePlatform.EBAY,
+                    success = false,
+                    status = "ERROR",
+                    message = "No eBay inventory location found. Create a Merchant Location Key in Store & Marketplaces > Policy & Location IDs, or set EBAY_MERCHANT_LOCATION_KEY in AI Studio Secrets.",
+                )
+
             val sku = sanitizedSku(card)
             val priceString = String.format(Locale.US, "%.2f", priceCents / 100.0)
             val qty = card.quantity.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
@@ -204,10 +216,9 @@ class MarketplaceCrossListService(
                 body = inventoryReq,
             )
             if (!putResponse.isSuccessful) {
-                throw retrofit2.HttpException(putResponse)
+                throw HttpException(putResponse)
             }
 
-            val locationKey = credentials.ebayLocationKey.takeIf { ApiCredentialsConfig.isConfiguredValue(it) }
             val configuredFulfillment = credentials.ebayFulfillmentPolicyId.trim()
                 .takeIf { ApiCredentialsConfig.isConfiguredPolicyId(it) }
             val configuredPayment = credentials.ebayPaymentPolicyId.trim()
@@ -300,23 +311,27 @@ class MarketplaceCrossListService(
 
     /**
      * Queries eBay Sell Account API (`getFulfillmentPolicies`, `getPaymentPolicies`,
-     * `getReturnPolicies`) in parallel so sellers can view/copy their numeric policy IDs.
+     * `getReturnPolicies`) and Inventory API (`getInventoryLocations`) in parallel so sellers
+     * can view/copy their policy IDs and merchantLocationKey values.
      */
     suspend fun fetchEbayBusinessPolicies(
         marketplaceId: String = "EBAY_US",
+        overrideOAuthToken: String? = null,
     ): Result<EbayBusinessPoliciesLookup> = withContext(Dispatchers.IO) {
-        if (!credentials.isEbayConfigured) {
-            return@withContext Result.failure(
-                IllegalStateException("Set EBAY_OAUTH_TOKEN in AI Studio Secrets first to fetch eBay business policies.")
+        val rawToken = resolveEffectiveEbayToken(overrideOAuthToken)
+            ?: return@withContext Result.failure(
+                IllegalStateException(
+                    "Set EBAY_OAUTH_TOKEN in AI Studio Secrets (or paste a temporary User OAuth token with sell.account & sell.inventory scopes) to look up IDs."
+                )
             )
-        }
-        val bearer = "Bearer ${credentials.ebayToken}"
+        val cleanMarketplaceId = marketplaceId.trim().uppercase(Locale.US).ifBlank { "EBAY_US" }
+        val bearer = "Bearer $rawToken"
         val errors = mutableListOf<String>()
 
         coroutineScope {
             val fulfillmentDeferred = async {
                 runCatching {
-                    ebayApi.getFulfillmentPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                    ebayApi.getFulfillmentPolicies(bearerAuth = bearer, marketplaceId = cleanMarketplaceId)
                         .fulfillmentPolicies
                         .filter { it.fulfillmentPolicyId.isNotBlank() }
                         .map {
@@ -330,7 +345,7 @@ class MarketplaceCrossListService(
             }
             val paymentDeferred = async {
                 runCatching {
-                    ebayApi.getPaymentPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                    ebayApi.getPaymentPolicies(bearerAuth = bearer, marketplaceId = cleanMarketplaceId)
                         .paymentPolicies
                         .filter { it.paymentPolicyId.isNotBlank() }
                         .map {
@@ -344,7 +359,7 @@ class MarketplaceCrossListService(
             }
             val returnDeferred = async {
                 runCatching {
-                    ebayApi.getReturnPolicies(bearerAuth = bearer, marketplaceId = marketplaceId)
+                    ebayApi.getReturnPolicies(bearerAuth = bearer, marketplaceId = cleanMarketplaceId)
                         .returnPolicies
                         .filter { it.returnPolicyId.isNotBlank() }
                         .map {
@@ -356,16 +371,26 @@ class MarketplaceCrossListService(
                         }
                 }.onFailure { if (it is CancellationException) throw it }
             }
+            val locationsDeferred = async {
+                runCatching {
+                    ebayApi.getInventoryLocations(bearerAuth = bearer)
+                        .locations
+                        .filter { it.merchantLocationKey.isNotBlank() }
+                        .map { it.toInventoryLocationEntry() }
+                }.onFailure { if (it is CancellationException) throw it }
+            }
 
             val fulfillmentRes = fulfillmentDeferred.await()
             val paymentRes = paymentDeferred.await()
             val returnRes = returnDeferred.await()
+            val locationsRes = locationsDeferred.await()
 
             fulfillmentRes.exceptionOrNull()?.let { errors.add("Fulfillment: ${formatMarketplaceError("eBay", it)}") }
             paymentRes.exceptionOrNull()?.let { errors.add("Payment: ${formatMarketplaceError("eBay", it)}") }
             returnRes.exceptionOrNull()?.let { errors.add("Return: ${formatMarketplaceError("eBay", it)}") }
+            locationsRes.exceptionOrNull()?.let { errors.add("Locations: ${formatMarketplaceError("eBay", it)}") }
 
-            if (errors.size == 3) {
+            if (errors.size == 4) {
                 Result.failure(IllegalStateException(errors.joinToString(" • ")))
             } else {
                 Result.success(
@@ -373,11 +398,161 @@ class MarketplaceCrossListService(
                         fulfillmentPolicies = fulfillmentRes.getOrDefault(emptyList()),
                         paymentPolicies = paymentRes.getOrDefault(emptyList()),
                         returnPolicies = returnRes.getOrDefault(emptyList()),
+                        inventoryLocations = locationsRes.getOrDefault(emptyList()),
+                        marketplaceId = cleanMarketplaceId,
                         partialError = errors.takeIf { it.isNotEmpty() }?.joinToString(" • "),
                     )
                 )
             }
         }
+    }
+
+    /**
+     * Creates an eBay Inventory Location via `POST /sell/inventory/v1/location/{merchantLocationKey}`
+     * so sellers have a valid `EBAY_MERCHANT_LOCATION_KEY` for publishing Inventory API offers.
+     */
+    suspend fun createEbayInventoryLocation(
+        merchantLocationKey: String,
+        locationName: String,
+        city: String,
+        stateOrProvince: String,
+        postalCode: String,
+        country: String = "US",
+        addressLine1: String = "",
+        overrideOAuthToken: String? = null,
+    ): Result<EbayInventoryLocationEntry> = withContext(Dispatchers.IO) {
+        val rawToken = resolveEffectiveEbayToken(overrideOAuthToken)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Set EBAY_OAUTH_TOKEN in AI Studio Secrets or enter a temporary User OAuth token first.")
+            )
+        val cleanKey = merchantLocationKey.trim()
+        if (!EBAY_LOCATION_KEY_REGEX.matches(cleanKey)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Merchant Location Key must be 1–36 characters using letters, numbers, '-' or '_'.")
+            )
+        }
+        val cleanCountry = country.trim().uppercase(Locale.US)
+        if (!EBAY_COUNTRY_REGEX.matches(cleanCountry)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Country must be a 2-letter ISO code (e.g., US, GB, CA, AU).")
+            )
+        }
+        val cleanCity = city.trim()
+        val cleanPostal = postalCode.trim()
+        val cleanState = stateOrProvince.trim()
+        val cleanLine1 = addressLine1.trim()
+        if (cleanCity.isBlank() && cleanPostal.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Enter at least a city or postal code for the inventory location.")
+            )
+        }
+
+        val cleanName = locationName.trim().ifBlank { "CardSync Inventory ($cleanKey)" }.take(64)
+        val request = EbayCreateInventoryLocationRequest(
+            name = cleanName,
+            merchantLocationStatus = "ENABLED",
+            locationTypes = listOf("STORE"),
+            location = EbayLocationDetailsDto(
+                address = EbayLocationAddressDto(
+                    addressLine1 = cleanLine1.ifBlank { null },
+                    city = cleanCity.ifBlank { null },
+                    stateOrProvince = cleanState.ifBlank { null },
+                    postalCode = cleanPostal.ifBlank { null },
+                    country = cleanCountry,
+                )
+            ),
+        )
+
+        try {
+            val response = ebayApi.createInventoryLocation(
+                bearerAuth = "Bearer $rawToken",
+                merchantLocationKey = cleanKey,
+                body = request,
+            )
+            if (!response.isSuccessful) {
+                throw HttpException(response)
+            }
+            val summaryParts = listOfNotNull(
+                cleanCity.takeIf { it.isNotBlank() },
+                cleanState.takeIf { it.isNotBlank() },
+                cleanPostal.takeIf { it.isNotBlank() },
+                cleanCountry,
+            )
+            Result.success(
+                EbayInventoryLocationEntry(
+                    merchantLocationKey = cleanKey,
+                    name = cleanName,
+                    status = "ENABLED",
+                    addressSummary = summaryParts.joinToString(", "),
+                    isEnabled = true,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("Unable to create eBay inventory location '$cleanKey'", e)
+            Result.failure(IllegalStateException(formatMarketplaceError("eBay", e)))
+        }
+    }
+
+    private fun resolveEffectiveEbayToken(overrideOAuthToken: String?): String? {
+        val overrideClean = normalizeEbayBearerToken(overrideOAuthToken.orEmpty())
+        if (ApiCredentialsConfig.isConfiguredValue(overrideClean)) {
+            return overrideClean
+        }
+        val configuredClean = normalizeEbayBearerToken(credentials.ebayToken)
+        return configuredClean.takeIf {
+            credentials.isEbayConfigured && ApiCredentialsConfig.isConfiguredValue(it)
+        }
+    }
+
+    private fun normalizeEbayBearerToken(raw: String): String =
+        raw.trim().let {
+            when {
+                it.startsWith("Bearer ", ignoreCase = true) -> it.substring(7).trim()
+                else -> it
+            }
+        }
+
+    private suspend fun resolveDefaultLocationKey(bearer: String): String? {
+        return try {
+            val locations = ebayApi.getInventoryLocations(bearerAuth = bearer)
+                .locations
+                .filter { it.merchantLocationKey.isNotBlank() }
+            locations.firstOrNull {
+                it.merchantLocationStatus.equals("ENABLED", ignoreCase = true)
+            }?.merchantLocationKey?.trim()
+                ?: locations.firstOrNull()?.merchantLocationKey?.trim()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (e.code() == 401 || e.code() == 403) {
+                throw e
+            }
+            logWarn("Unable to auto-resolve eBay merchant location key", e)
+            null
+        } catch (e: Exception) {
+            logWarn("Unable to auto-resolve eBay merchant location key", e)
+            null
+        }
+    }
+
+    private fun EbayInventoryLocationDto.toInventoryLocationEntry(): EbayInventoryLocationEntry {
+        val addr = location?.address
+        val summary = listOfNotNull(
+            addr?.city?.takeIf { it.isNotBlank() },
+            addr?.stateOrProvince?.takeIf { it.isNotBlank() },
+            addr?.postalCode?.takeIf { it.isNotBlank() },
+            addr?.country?.takeIf { it.isNotBlank() },
+        ).joinToString(", ")
+        val statusValue = merchantLocationStatus?.trim().orEmpty().ifBlank { "ENABLED" }
+        return EbayInventoryLocationEntry(
+            merchantLocationKey = merchantLocationKey.trim(),
+            name = name?.trim().orEmpty().ifBlank { merchantLocationKey.trim() },
+            status = statusValue,
+            addressSummary = summary,
+            isEnabled = statusValue.equals("ENABLED", ignoreCase = true),
+        )
     }
 
     private suspend fun resolveDefaultPolicyId(
@@ -392,6 +567,11 @@ class MarketplaceCrossListService(
             logWarn("Unable to auto-resolve eBay business policy ID", e)
             null
         }
+    }
+
+    companion object {
+        private val EBAY_LOCATION_KEY_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,36}$")
+        private val EBAY_COUNTRY_REGEX = Regex("^[A-Z]{2}$")
     }
 
     private suspend fun pushToTcgPlayer(card: TradingCard): CrossListOutcome {

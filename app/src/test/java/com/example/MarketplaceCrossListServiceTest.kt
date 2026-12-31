@@ -6,11 +6,16 @@ import com.example.model.MarketplacePlatform
 import com.example.model.TradingCard
 import com.example.network.ApiCredentialsConfig
 import com.example.network.EbayApiService
+import com.example.network.EbayCreateInventoryLocationRequest
 import com.example.network.EbayCreateOfferRequest
 import com.example.network.EbayCreateOfferResponse
 import com.example.network.EbayFulfillmentPoliciesResponse
 import com.example.network.EbayFulfillmentPolicyDto
 import com.example.network.EbayInventoryItemRequest
+import com.example.network.EbayInventoryLocationDto
+import com.example.network.EbayInventoryLocationsResponse
+import com.example.network.EbayLocationAddressDto
+import com.example.network.EbayLocationDetailsDto
 import com.example.network.EbayPaymentPoliciesResponse
 import com.example.network.EbayPaymentPolicyDto
 import com.example.network.EbayPolicyCategoryTypeDto
@@ -64,11 +69,33 @@ class MarketplaceCrossListServiceTest {
         override val facebookCatalogId: String = "cat-999",
     ) : MarketplaceCrossListService.CredentialsProvider
 
-    private class FakeEbayApi : EbayApiService {
+    private open class FakeEbayApi(
+        private val locations: List<EbayInventoryLocationDto> = listOf(
+            EbayInventoryLocationDto(
+                merchantLocationKey = "loc-disabled-0",
+                name = "Old Warehouse",
+                merchantLocationStatus = "DISABLED",
+                location = EbayLocationDetailsDto(
+                    address = EbayLocationAddressDto(city = "Austin", stateOrProvince = "TX", country = "US")
+                ),
+            ),
+            EbayInventoryLocationDto(
+                merchantLocationKey = "loc-auto-enabled",
+                name = "CardSync Store",
+                merchantLocationStatus = "ENABLED",
+                location = EbayLocationDetailsDto(
+                    address = EbayLocationAddressDto(city = "San Jose", stateOrProvince = "CA", postalCode = "95125", country = "US")
+                ),
+            ),
+        ),
+    ) : EbayApiService {
         var lastPutSku: String? = null
         var lastInventoryReq: EbayInventoryItemRequest? = null
         var lastOfferReq: EbayCreateOfferRequest? = null
         var lastPublishedOfferId: String? = null
+        var lastAuthHeader: String? = null
+        var lastCreatedLocationKey: String? = null
+        var lastCreatedLocationReq: EbayCreateInventoryLocationRequest? = null
 
         override suspend fun searchRecentListings(
             bearerAuth: String,
@@ -116,15 +143,18 @@ class MarketplaceCrossListServiceTest {
         override suspend fun getFulfillmentPolicies(
             bearerAuth: String,
             marketplaceId: String,
-        ) = EbayFulfillmentPoliciesResponse(
-            fulfillmentPolicies = listOf(
-                EbayFulfillmentPolicyDto(
-                    fulfillmentPolicyId = "ful-default-1",
-                    name = "Standard Shipping",
-                    categoryTypes = listOf(EbayPolicyCategoryTypeDto(name = "ALL_EXCLUDING_MOTORS_VEHICLES", default = true)),
+        ): EbayFulfillmentPoliciesResponse {
+            lastAuthHeader = bearerAuth
+            return EbayFulfillmentPoliciesResponse(
+                fulfillmentPolicies = listOf(
+                    EbayFulfillmentPolicyDto(
+                        fulfillmentPolicyId = "ful-default-1",
+                        name = "Standard Shipping",
+                        categoryTypes = listOf(EbayPolicyCategoryTypeDto(name = "ALL_EXCLUDING_MOTORS_VEHICLES", default = true)),
+                    )
                 )
             )
-        )
+        }
 
         override suspend fun getPaymentPolicies(
             bearerAuth: String,
@@ -151,6 +181,28 @@ class MarketplaceCrossListServiceTest {
                 )
             )
         )
+
+        override suspend fun getInventoryLocations(
+            bearerAuth: String,
+            limit: Int,
+        ): EbayInventoryLocationsResponse {
+            lastAuthHeader = bearerAuth
+            return EbayInventoryLocationsResponse(
+                locations = locations,
+                total = locations.size,
+            )
+        }
+
+        override suspend fun createInventoryLocation(
+            bearerAuth: String,
+            merchantLocationKey: String,
+            body: EbayCreateInventoryLocationRequest,
+        ): retrofit2.Response<Unit> {
+            lastAuthHeader = bearerAuth
+            lastCreatedLocationKey = merchantLocationKey
+            lastCreatedLocationReq = body
+            return retrofit2.Response.success(Unit)
+        }
     }
 
     private class FakeTcgPlayerApi(
@@ -545,5 +597,106 @@ class MarketplaceCrossListServiceTest {
         val ebayOutcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.EBAY)
         assertFalse(ebayOutcome.success)
         assertTrue("Expected missing ID error, got: ${ebayOutcome.message}", ebayOutcome.message.contains("listing or offer ID"))
+    }
+
+    @Test
+    fun `ebay auto-resolves enabled merchant location key when secret placeholder is used`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, FakeTcgPlayerApi()),
+            ebayApi = ebayApi,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(ebayLocationKey = "YOUR_EBAY_LOCATION_KEY"),
+        )
+
+        val outcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.EBAY)
+        assertTrue("Expected eBay auto-location publish success, got: ${outcome.message}", outcome.success)
+        assertEquals("loc-auto-enabled", ebayApi.lastOfferReq?.merchantLocationKey)
+    }
+
+    @Test
+    fun `ebay fails cleanly when no merchant location key in secrets and account has no locations`() = runTest {
+        val emptyLocationEbay = FakeEbayApi(locations = emptyList())
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(emptyLocationEbay, FakeTcgPlayerApi()),
+            ebayApi = emptyLocationEbay,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(ebayLocationKey = ""),
+        )
+
+        val outcome = service.crossListSingle(sampleTcgCard(), MarketplacePlatform.EBAY)
+        assertFalse(outcome.success)
+        assertEquals("ERROR", outcome.status)
+        assertTrue(outcome.message.contains("EBAY_MERCHANT_LOCATION_KEY"))
+        assertEquals(null, emptyLocationEbay.lastPutSku)
+    }
+
+    @Test
+    fun `fetchEbayBusinessPolicies retrieves policies and inventory locations with session token override`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, FakeTcgPlayerApi()),
+            ebayApi = ebayApi,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(isEbayConfigured = false, ebayToken = ""),
+        )
+
+        val result = service.fetchEbayBusinessPolicies(
+            marketplaceId = "EBAY_GB",
+            overrideOAuthToken = "Bearer session-token-999",
+        )
+        assertTrue(result.isSuccess)
+        val lookup = result.getOrThrow()
+        assertEquals("EBAY_GB", lookup.marketplaceId)
+        assertEquals(1, lookup.fulfillmentPolicies.size)
+        assertEquals(1, lookup.paymentPolicies.size)
+        assertEquals(1, lookup.returnPolicies.size)
+        assertEquals(2, lookup.inventoryLocations.size)
+        assertEquals("loc-auto-enabled", lookup.inventoryLocations[1].merchantLocationKey)
+        assertEquals("San Jose, CA, 95125, US", lookup.inventoryLocations[1].addressSummary)
+        assertEquals("Bearer session-token-999", ebayApi.lastAuthHeader)
+    }
+
+    @Test
+    fun `createEbayInventoryLocation validates key and creates location cleanly`() = runTest {
+        val ebayApi = FakeEbayApi()
+        val service = MarketplaceCrossListService(
+            marketPriceService = MarketPriceService(ebayApi, FakeTcgPlayerApi()),
+            ebayApi = ebayApi,
+            tcgPlayerApi = FakeTcgPlayerApi(),
+            mercariApi = FakeMercariApi(),
+            facebookApi = FakeFacebookApi(),
+            credentials = FakeCredentialsProvider(),
+        )
+
+        val invalid = service.createEbayInventoryLocation(
+            merchantLocationKey = "invalid key!",
+            locationName = "Main Store",
+            city = "Austin",
+            stateOrProvince = "TX",
+            postalCode = "78701",
+            country = "US",
+        )
+        assertTrue(invalid.isFailure)
+        assertEquals(null, ebayApi.lastCreatedLocationKey)
+
+        val created = service.createEbayInventoryLocation(
+            merchantLocationKey = "cardsync-tx-1",
+            locationName = "Austin Vault",
+            city = "Austin",
+            stateOrProvince = "TX",
+            postalCode = "78701",
+            country = "us",
+        )
+        assertTrue(created.isSuccess)
+        assertEquals("cardsync-tx-1", ebayApi.lastCreatedLocationKey)
+        assertEquals("US", ebayApi.lastCreatedLocationReq?.location?.address?.country)
+        assertEquals("Austin, TX, 78701, US", created.getOrThrow().addressSummary)
     }
 }

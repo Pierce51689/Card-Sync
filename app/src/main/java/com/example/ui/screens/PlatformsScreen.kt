@@ -30,13 +30,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,8 +44,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -64,7 +65,6 @@ import com.example.model.TradingCard
 import com.example.model.UserProfile
 import com.example.network.ApiCredentialsConfig
 import com.example.network.EbayBusinessPoliciesLookup
-import com.example.network.EbayBusinessPolicyEntry
 import com.example.ui.UiState
 import com.example.ui.theme.CobaltPrimary
 import com.example.ui.theme.EmeraldGain
@@ -84,17 +84,30 @@ fun PlatformsScreen(
     onSignOut: () -> Unit,
     onCrossListAllInventory: (List<TradingCard>) -> Unit = {},
     ebayPoliciesState: UiState<EbayBusinessPoliciesLookup>? = null,
-    onFetchEbayPolicies: () -> Unit = {},
+    isCreatingEbayLocation: Boolean = false,
+    ebayLocationFeedback: String? = null,
+    onFetchEbayPolicies: (marketplaceId: String, sessionOAuthToken: String?) -> Unit = { _, _ -> },
+    onCreateEbayLocation: (
+        merchantLocationKey: String,
+        locationName: String,
+        city: String,
+        stateOrProvince: String,
+        postalCode: String,
+        country: String,
+        sessionOAuthToken: String?,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onDismissEbayPolicies: () -> Unit = {},
     onNotifyMessage: (String) -> Unit = {},
     onOpenPhotoVault: (PhotoCloudProvider) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var showEbaySetupDialog by remember { mutableStateOf(false) }
     val cards = (cardsState as? UiState.Success)?.data.orEmpty()
     val crossListings = (crossListingsState as? UiState.Success)?.data.orEmpty()
     val profile = (userProfileState as? UiState.Success)?.data
     val dailyEnabled = profile?.dailySyncEnabled ?: true
+    val ebayLocationConfigured = ApiCredentialsConfig.isConfiguredValue(ApiCredentialsConfig.ebayMerchantLocationKey)
     val ebayPoliciesConfigured = ApiCredentialsConfig.isConfiguredPolicyId(ApiCredentialsConfig.ebayFulfillmentPolicyId) &&
         ApiCredentialsConfig.isConfiguredPolicyId(ApiCredentialsConfig.ebayPaymentPolicyId) &&
         ApiCredentialsConfig.isConfiguredPolicyId(ApiCredentialsConfig.ebayReturnPolicyId)
@@ -235,6 +248,11 @@ fun PlatformsScreen(
                             ApiStatusLine("Shopify Admin API", ApiCredentialsConfig.isShopifyConfigured())
                             ApiStatusLine("eBay Browse & Sell Inventory API", ApiCredentialsConfig.isEbayConfigured())
                             ApiStatusLine(
+                                label = stringResource(R.string.ebay_location_status_label),
+                                connected = ebayLocationConfigured,
+                                fallbackText = stringResource(R.string.ebay_policy_status_auto),
+                            )
+                            ApiStatusLine(
                                 label = stringResource(R.string.ebay_policy_status_label),
                                 connected = ebayPoliciesConfigured,
                                 fallbackText = stringResource(R.string.ebay_policy_status_auto),
@@ -264,7 +282,12 @@ fun PlatformsScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = onFetchEbayPolicies,
+                                    onClick = {
+                                        showEbaySetupDialog = true
+                                        if (ApiCredentialsConfig.isEbayConfigured()) {
+                                            onFetchEbayPolicies("EBAY_US", null)
+                                        }
+                                    },
                                     enabled = ebayPoliciesState !is UiState.Loading,
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -296,6 +319,22 @@ fun PlatformsScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.ebay_seller_hub_button), maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { CsvAndShareExporter.openExternalUrl(context, "https://developer.ebay.com/my/keys") },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_ebay_dev_portal_button"),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = stringResource(R.string.cd_open_ebay_dev_portal),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.ebay_dev_portal_button), maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = { CsvAndShareExporter.openExternalUrl(context, "https://www.facebook.com/marketplace") },
@@ -473,16 +512,23 @@ fun PlatformsScreen(
         item { Spacer(Modifier.height(72.dp)) }
     }
 
-    if (ebayPoliciesState != null && ebayPoliciesState !is UiState.Loading) {
+    if (showEbaySetupDialog || ebayPoliciesState != null) {
         val copiedMsgTemplate = stringResource(R.string.ebay_policy_copied)
-        EbayPoliciesDialog(
+        EbaySetupDialog(
             state = ebayPoliciesState,
-            onCopyPolicyId = { id ->
+            isCreatingLocation = isCreatingEbayLocation,
+            locationFeedback = ebayLocationFeedback,
+            onFetchSetup = onFetchEbayPolicies,
+            onCreateLocation = onCreateEbayLocation,
+            onCopyValue = { copiedId ->
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("eBay Policy ID", id))
-                onNotifyMessage(String.format(copiedMsgTemplate, id))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("eBay Setup ID", copiedId))
+                onNotifyMessage(String.format(copiedMsgTemplate, copiedId))
             },
-            onDismiss = onDismissEbayPolicies,
+            onDismiss = {
+                showEbaySetupDialog = false
+                onDismissEbayPolicies()
+            },
         )
     }
 }
@@ -515,128 +561,6 @@ private fun ApiStatusLine(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EbayPoliciesDialog(
-    state: UiState<EbayBusinessPoliciesLookup>,
-    onCopyPolicyId: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.ebay_policy_dialog_title)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                when (state) {
-                    is UiState.Error -> {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    is UiState.Success -> {
-                        val lookup = state.data
-                        PolicySection(
-                            heading = "EBAY_FULFILLMENT_POLICY_ID",
-                            entries = lookup.fulfillmentPolicies,
-                            onCopy = onCopyPolicyId,
-                        )
-                        PolicySection(
-                            heading = "EBAY_PAYMENT_POLICY_ID",
-                            entries = lookup.paymentPolicies,
-                            onCopy = onCopyPolicyId,
-                        )
-                        PolicySection(
-                            heading = "EBAY_RETURN_POLICY_ID",
-                            entries = lookup.returnPolicies,
-                            onCopy = onCopyPolicyId,
-                        )
-                        lookup.partialError?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                    UiState.Loading -> Unit
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("ebay_policies_dialog_close"),
-            ) {
-                Text(stringResource(R.string.batch_action_done))
-            }
-        },
-    )
-}
-
-@Composable
-private fun PolicySection(
-    heading: String,
-    entries: List<EbayBusinessPolicyEntry>,
-    onCopy: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = heading,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = CobaltPrimary,
-        )
-        if (entries.isEmpty()) {
-            Text(
-                text = stringResource(R.string.ebay_policy_none_found),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            entries.forEach { policy ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (policy.isDefault) "${policy.name} (Default)" else policy.name,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            )
-                            Text(
-                                text = policy.id,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(onClick = { onCopy(policy.id) }) {
-                            Icon(
-                                Icons.Rounded.ContentCopy,
-                                contentDescription = stringResource(R.string.cd_ebay_policy_copy, policy.id),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
             }
         }
     }

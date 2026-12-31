@@ -300,6 +300,8 @@ private fun AuthenticatedAppShell(
     val isBusyGlobalSync by viewModel.isBusyGlobalSync.collectAsStateWithLifecycle()
     val crossListingCardIds by viewModel.crossListingCardIds.collectAsStateWithLifecycle()
     val ebayPoliciesState by viewModel.ebayPoliciesState.collectAsStateWithLifecycle()
+    val isCreatingEbayLocation by viewModel.isCreatingEbayLocation.collectAsStateWithLifecycle()
+    val ebayLocationFeedback by viewModel.ebayLocationFeedback.collectAsStateWithLifecycle()
     val batchState by batchViewModel.uiState.collectAsStateWithLifecycle()
 
     val sheetConfig by sheetViewModel.sheetConfig.collectAsStateWithLifecycle()
@@ -694,7 +696,22 @@ private fun AuthenticatedAppShell(
                                         },
                                         onCrossListAllInventory = viewModel::oneClickCrossListBatch,
                                         ebayPoliciesState = ebayPoliciesState,
-                                        onFetchEbayPolicies = viewModel::fetchEbayBusinessPolicies,
+                                        isCreatingEbayLocation = isCreatingEbayLocation,
+                                        ebayLocationFeedback = ebayLocationFeedback,
+                                        onFetchEbayPolicies = { marketplaceId, token ->
+                                            viewModel.fetchEbayBusinessPolicies(marketplaceId, token)
+                                        },
+                                        onCreateEbayLocation = { key, name, city, state, postal, country, token ->
+                                            viewModel.createEbayInventoryLocation(
+                                                merchantLocationKey = key,
+                                                locationName = name,
+                                                city = city,
+                                                stateOrProvince = state,
+                                                postalCode = postal,
+                                                country = country,
+                                                overrideOAuthToken = token,
+                                            )
+                                        },
                                         onDismissEbayPolicies = viewModel::clearEbayBusinessPolicies,
                                         onNotifyMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                                         onOpenPhotoVault = openPhotoVault,

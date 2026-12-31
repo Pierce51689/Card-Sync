@@ -10,6 +10,7 @@ import com.squareup.moshi.JsonEncodingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import kotlin.math.roundToLong
 
 private const val TAG = "MarketPriceService"
@@ -18,6 +19,10 @@ class MarketPriceService(
     private val ebayApi: EbayApiService = MarketplaceRetrofitFactory.ebayService,
     private val tcgPlayerApi: TcgPlayerApiService = MarketplaceRetrofitFactory.tcgPlayerService,
     private val shopifyApi: ShopifyApiService = MarketplaceRetrofitFactory.shopifyService,
+    private val isEbayConfigured: () -> Boolean = ApiCredentialsConfig::isEbayConfigured,
+    private val ebayToken: () -> String = { ApiCredentialsConfig.ebayOAuthToken },
+    private val isTcgPlayerConfigured: () -> Boolean = ApiCredentialsConfig::isTcgPlayerConfigured,
+    private val tcgPlayerToken: () -> String = { ApiCredentialsConfig.tcgPlayerBearerToken },
 ) {
 
     /**
@@ -36,101 +41,131 @@ class MarketPriceService(
             val ebaySales = mutableListOf<Long>()
             val tcgSales = mutableListOf<Long>()
             val notes = mutableListOf<String>()
+            val errorMessages = mutableListOf<String>()
+            val missingSecrets = mutableListOf<String>()
 
-            if (ApiCredentialsConfig.isEbayConfigured()) {
-                val bearer = "Bearer ${ApiCredentialsConfig.ebayOAuthToken}"
-                val soldPrices = fetchEbaySoldPrices(bearer, query, ebayNeeded)
-                if (soldPrices.isNotEmpty()) {
-                    ebaySales.addAll(soldPrices)
+            if (isEbayConfigured()) {
+                val bearer = "Bearer ${ebayToken()}"
+                val soldOutcome = fetchEbaySoldPrices(bearer, query, ebayNeeded)
+                if (soldOutcome.prices.isNotEmpty()) {
+                    ebaySales.addAll(soldOutcome.prices)
+                } else if (soldOutcome.errorMessage != null) {
+                    errorMessages.add(soldOutcome.errorMessage)
                 } else {
-                    val ebayRes = ebayApi.searchRecentListings(
-                        bearerAuth = bearer,
-                        query = query,
-                        limit = ebayNeeded,
-                    )
-                    ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
-                        val cents = summary.price?.value?.toDoubleOrNull()
-                            ?.takeIf { it.isFinite() && it > 0.0 }
-                            ?.times(100.0)
-                            ?.roundToLong()
-                        if (cents != null && cents > 0L) ebaySales.add(cents)
-                    }
-                    if (ebaySales.isNotEmpty()) {
-                        notes.add("eBay sold comps unavailable; using active asking prices")
+                    try {
+                        val ebayRes = ebayApi.searchRecentListings(
+                            bearerAuth = bearer,
+                            query = query,
+                            limit = ebayNeeded,
+                        )
+                        ebayRes.itemSummaries.take(ebayNeeded).forEach { summary ->
+                            val cents = summary.price?.value?.toDoubleOrNull()
+                                ?.takeIf { it.isFinite() && it > 0.0 }
+                                ?.times(100.0)
+                                ?.roundToLong()
+                            if (cents != null && cents > 0L) ebaySales.add(cents)
+                        }
+                        if (ebaySales.isNotEmpty()) {
+                            notes.add("eBay sold comps unavailable; using active asking prices")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = formatPricingError("eBay", "EBAY_OAUTH_TOKEN", e)
+                        logWarningOrError(e, "eBay Browse valuation failed: $msg")
+                        errorMessages.add(msg)
                     }
                 }
             } else {
-                notes.add("EBAY_OAUTH_TOKEN not set in Secrets")
+                missingSecrets.add("EBAY_OAUTH_TOKEN")
             }
 
             if (category == CardCategory.TCG) {
-                if (ApiCredentialsConfig.isTcgPlayerConfigured()) {
-                    val categoryId = TcgPlayerCatalog.categoryIdFor(sportOrGame.ifBlank { query })
-                    val searchRes = tcgPlayerApi.searchProducts(
-                        bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
-                        categoryId = categoryId,
-                        queryBody = mapOf(
-                            "sort" to "Relevance",
-                            "limit" to 5,
-                            "filters" to listOf(
-                                mapOf("name" to "ProductName", "values" to listOf(query))
+                if (isTcgPlayerConfigured()) {
+                    try {
+                        val categoryId = TcgPlayerCatalog.categoryIdFor(sportOrGame.ifBlank { query })
+                        val bearer = "Bearer ${tcgPlayerToken()}"
+                        val searchRes = tcgPlayerApi.searchProducts(
+                            bearerAuth = bearer,
+                            categoryId = categoryId,
+                            queryBody = mapOf(
+                                "sort" to "Relevance",
+                                "limit" to 5,
+                                "filters" to listOf(
+                                    mapOf("name" to "ProductName", "values" to listOf(query))
+                                ),
                             ),
-                        ),
-                    )
-                    val productIds = searchRes.results.take(5)
-                    if (productIds.isNotEmpty()) {
-                        val pricing = tcgPlayerApi.getProductPricing(
-                            bearerAuth = "Bearer ${ApiCredentialsConfig.tcgPlayerBearerToken}",
-                            productIds = productIds.joinToString(","),
                         )
-                        pricing.results.forEach { p ->
-                            val market = listOfNotNull(p.marketPrice, p.midPrice, p.lowPrice)
-                                .firstOrNull { it.isFinite() && it > 0.0 }
-                            val cents = market?.times(100.0)?.roundToLong()
-                            if (cents != null && cents > 0L) tcgSales.add(cents)
+                        val productIds = searchRes.results.take(5)
+                        if (productIds.isNotEmpty()) {
+                            val pricing = tcgPlayerApi.getProductPricing(
+                                bearerAuth = bearer,
+                                productIds = productIds.joinToString(","),
+                            )
+                            pricing.results.forEach { p ->
+                                val market = listOfNotNull(p.marketPrice, p.midPrice, p.lowPrice)
+                                    .firstOrNull { it.isFinite() && it > 0.0 }
+                                val cents = market?.times(100.0)?.roundToLong()
+                                if (cents != null && cents > 0L) tcgSales.add(cents)
+                            }
                         }
-                    }
-                    if (tcgSales.isNotEmpty()) {
-                        notes.add("TCGPlayer catalog market prices")
+                        if (tcgSales.isNotEmpty()) {
+                            notes.add("TCGPlayer catalog market prices")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = formatPricingError("TCGPlayer", "TCGPLAYER_BEARER_TOKEN", e)
+                        logWarningOrError(e, "TCGPlayer valuation failed: $msg")
+                        errorMessages.add(msg)
                     }
                 } else {
-                    notes.add("TCGPLAYER_BEARER_TOKEN not set in Secrets")
+                    missingSecrets.add("TCGPLAYER_BEARER_TOKEN")
                 }
             }
 
             val combined = ebaySales + tcgSales
             if (combined.isEmpty()) {
-                val reason = if (notes.isNotEmpty()) {
-                    "Configure ${notes.joinToString(" & ")} in AI Studio Secrets, or log sold comps manually below."
-                } else {
-                    "No matching sold comps returned for \"$query\". Enter observed comps manually."
+                val reason = when {
+                    errorMessages.isNotEmpty() -> {
+                        val suffix = if (missingSecrets.isNotEmpty()) {
+                            " (${missingSecrets.joinToString(" & ")} not set in Secrets)"
+                        } else {
+                            ""
+                        }
+                        "${errorMessages.joinToString(" ")}$suffix Or enter sold comps manually below."
+                    }
+                    missingSecrets.isNotEmpty() ->
+                        "Configure ${missingSecrets.joinToString(" & ")} in AI Studio Secrets, or log sold comps manually below."
+                    else ->
+                        "No matching sold comps returned for \"$query\". Enter observed comps manually."
                 }
                 return@withContext Result.failure(IllegalStateException(reason))
             }
 
+            val allNotes = buildList {
+                addAll(notes)
+                addAll(errorMessages)
+                missingSecrets.forEach { add("$it not set in Secrets") }
+            }
             val result = computeMedianValuation(
                 ebaySalesCents = ebaySales,
                 tcgPlayerSalesCents = tcgSales,
                 category = category,
                 sourceLabel = "LIVE_API",
-                statusMessage = if (notes.isEmpty()) {
+                statusMessage = if (allNotes.isEmpty()) {
                     "Synced ${ebaySales.size} eBay sold + ${tcgSales.size} TCGPlayer market prices"
                 } else {
-                    "Synced ${ebaySales.size} eBay + ${tcgSales.size} TCGPlayer prices (${notes.joinToString(", ")})"
+                    "Synced ${ebaySales.size} eBay + ${tcgSales.size} TCGPlayer prices (${allNotes.joinToString(", ")})"
                 },
             )
             Result.success(result)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: JsonEncodingException) {
-            Log.e(TAG, "Live valuation received malformed JSON", e)
-            Result.failure(IllegalStateException("Marketplace returned an invalid non-JSON response. Verify your API credentials and endpoint.", e))
-        } catch (e: JsonDataException) {
-            Log.e(TAG, "Live valuation received unexpected JSON shape", e)
-            Result.failure(IllegalStateException("Marketplace returned an unexpected response format. Verify your API credentials and endpoint.", e))
         } catch (e: Exception) {
-            Log.e(TAG, "Live valuation fetch failed", e)
-            Result.failure(e)
+            val msg = formatPricingError("Marketplace", "API credentials", e)
+            logWarningOrError(e, "Live valuation fetch failed: $msg")
+            Result.failure(IllegalStateException(msg, e))
         }
     }
 
@@ -224,15 +259,10 @@ class MarketPriceService(
             Result.success(mapped)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: JsonEncodingException) {
-            Log.e(TAG, "Shopify import received malformed JSON", e)
-            Result.failure(IllegalStateException("Shopify returned an invalid non-JSON response. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
-        } catch (e: JsonDataException) {
-            Log.e(TAG, "Shopify import received unexpected JSON shape", e)
-            Result.failure(IllegalStateException("Shopify returned an unexpected response format. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
         } catch (e: Exception) {
-            Log.e(TAG, "Shopify import failed", e)
-            Result.failure(e)
+            val msg = formatPricingError("Shopify", "SHOPIFY_ACCESS_TOKEN", e)
+            logWarningOrError(e, "Shopify import failed: $msg")
+            Result.failure(IllegalStateException(msg, e))
         }
     }
 
@@ -277,25 +307,25 @@ class MarketPriceService(
             Result.success(createdId.toString())
         } catch (e: CancellationException) {
             throw e
-        } catch (e: JsonEncodingException) {
-            Log.e(TAG, "Shopify publish received malformed JSON", e)
-            Result.failure(IllegalStateException("Shopify returned an invalid non-JSON response. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
-        } catch (e: JsonDataException) {
-            Log.e(TAG, "Shopify publish received unexpected JSON shape", e)
-            Result.failure(IllegalStateException("Shopify returned an unexpected response format. Check SHOPIFY_STORE_DOMAIN and SHOPIFY_ACCESS_TOKEN.", e))
         } catch (e: Exception) {
-            Log.e(TAG, "Shopify publish failed", e)
-            Result.failure(e)
+            val msg = formatPricingError("Shopify", "SHOPIFY_ACCESS_TOKEN", e)
+            logWarningOrError(e, "Shopify publish failed: $msg")
+            Result.failure(IllegalStateException(msg, e))
         }
     }
+
+    private data class EbaySoldOutcome(
+        val prices: List<Long> = emptyList(),
+        val errorMessage: String? = null,
+    )
 
     private suspend fun fetchEbaySoldPrices(
         bearer: String,
         query: String,
         limit: Int,
-    ): List<Long> {
+    ): EbaySoldOutcome {
         return try {
-            ebayApi.searchSoldListings(
+            val prices = ebayApi.searchSoldListings(
                 bearerAuth = bearer,
                 query = query,
                 limit = limit,
@@ -305,11 +335,61 @@ class MarketPriceService(
                     ?.times(100.0)
                     ?.roundToLong()
             }.filter { it > 0L }.take(limit)
+            EbaySoldOutcome(prices = prices)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HttpException) {
+            // Skip redundant fallback call when the token itself is unauthorized/expired.
+            if (e.code() == 401 || e.code() == 403) {
+                val msg = formatPricingError("eBay", "EBAY_OAUTH_TOKEN", e)
+                logWarningOrError(e, "eBay sold search auth failed: $msg")
+                EbaySoldOutcome(errorMessage = msg)
+            } else {
+                logWarn("eBay Marketplace Insights sold search unavailable (HTTP ${e.code()}); falling back to Browse API", e)
+                EbaySoldOutcome()
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "eBay Marketplace Insights sold search unavailable; falling back to Browse API", e)
-            emptyList()
+            logWarn("eBay Marketplace Insights sold search unavailable; falling back to Browse API", e)
+            EbaySoldOutcome()
+        }
+    }
+
+    private fun formatPricingError(
+        platformName: String,
+        secretName: String,
+        error: Throwable,
+    ): String = when (error) {
+        is JsonEncodingException ->
+            "$platformName returned an invalid non-JSON response. Verify $secretName and endpoint."
+        is JsonDataException ->
+            "$platformName returned an unexpected response format. Verify $secretName and endpoint."
+        is HttpException -> when (error.code()) {
+            401, 403 -> "$platformName token expired or rejected (HTTP ${error.code()}). Reconnect or update $secretName in AI Studio Secrets."
+            404 -> "$platformName pricing endpoint not found (HTTP 404). Verify your credentials and try again."
+            429 -> "$platformName rate limit reached (HTTP 429). Wait a moment and retry."
+            in 500..599 -> "$platformName service is temporarily unavailable (HTTP ${error.code()}). Retry shortly."
+            else -> "$platformName API rejected the request (HTTP ${error.code()})."
+        }
+        else -> error.localizedMessage ?: "$platformName live price lookup failed."
+    }
+
+    private fun logWarningOrError(error: Throwable, message: String) {
+        try {
+            if (error is HttpException && error.code() in listOf(401, 403, 429)) {
+                Log.w(TAG, message)
+            } else {
+                Log.e(TAG, message, error)
+            }
+        } catch (_: RuntimeException) {
+            // android.util.Log is stubbed in pure JVM unit tests.
+        }
+    }
+
+    private fun logWarn(message: String, error: Throwable) {
+        try {
+            Log.w(TAG, message, error)
+        } catch (_: RuntimeException) {
+            // android.util.Log is stubbed in pure JVM unit tests.
         }
     }
 

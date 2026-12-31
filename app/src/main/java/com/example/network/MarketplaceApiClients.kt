@@ -326,6 +326,43 @@ data class EbayReturnPoliciesResponse(
     val total: Int = 0,
 )
 
+@JsonClass(generateAdapter = true)
+data class EbayLocationAddressDto(
+    val addressLine1: String? = null,
+    val city: String? = null,
+    val stateOrProvince: String? = null,
+    val postalCode: String? = null,
+    val country: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayLocationDetailsDto(
+    val address: EbayLocationAddressDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayInventoryLocationDto(
+    val merchantLocationKey: String = "",
+    val name: String? = null,
+    val merchantLocationStatus: String? = null,
+    val locationTypes: List<String> = emptyList(),
+    val location: EbayLocationDetailsDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayInventoryLocationsResponse(
+    val locations: List<EbayInventoryLocationDto> = emptyList(),
+    val total: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class EbayCreateInventoryLocationRequest(
+    val name: String? = null,
+    val merchantLocationStatus: String = "ENABLED",
+    val locationTypes: List<String> = listOf("STORE"),
+    val location: EbayLocationDetailsDto,
+)
+
 interface EbayApiService {
     @GET("buy/browse/v1/item_summary/search")
     suspend fun searchRecentListings(
@@ -382,6 +419,19 @@ interface EbayApiService {
         @Header("Authorization") bearerAuth: String,
         @Query("marketplace_id") marketplaceId: String = "EBAY_US",
     ): EbayReturnPoliciesResponse
+
+    @GET("sell/inventory/v1/location")
+    suspend fun getInventoryLocations(
+        @Header("Authorization") bearerAuth: String,
+        @Query("limit") limit: Int = 50,
+    ): EbayInventoryLocationsResponse
+
+    @POST("sell/inventory/v1/location/{merchantLocationKey}")
+    suspend fun createInventoryLocation(
+        @Header("Authorization") bearerAuth: String,
+        @Path("merchantLocationKey") merchantLocationKey: String,
+        @Body body: EbayCreateInventoryLocationRequest,
+    ): Response<Unit>
 }
 
 // --- TCGPlayer Partner & Store Inventory API DTOs & Service ---

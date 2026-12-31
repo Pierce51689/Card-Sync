@@ -23,12 +23,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
@@ -504,18 +508,22 @@ internal fun CameraPermissionRationaleScreen(
 
 @Composable
 internal fun CameraUnavailableOverlay(
+    unavailableReason: String? = null,
+    onRetry: () -> Unit = {},
     onUseSystemCamera: () -> Unit,
+    onClose: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            modifier = Modifier.widthIn(max = 360.dp),
+            modifier = Modifier.widthIn(max = 400.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
@@ -533,20 +541,96 @@ internal fun CameraUnavailableOverlay(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = stringResource(R.string.camera_unavailable_body),
+                text = unavailableReason ?: stringResource(R.string.camera_unavailable_body),
                 style = MaterialTheme.typography.bodyMedium,
-                color = StudioWhite.copy(alpha = 0.74f),
+                color = StudioWhite.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
             )
+            Spacer(Modifier.height(18.dp))
+            Surface(
+                color = ObsidianCard,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hd_camera_ios_notice_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = stringResource(R.string.camera_ios_notice_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = StudioWhite,
+                        )
+                        Text(
+                            text = stringResource(R.string.camera_ios_notice_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioWhite.copy(alpha = 0.80f),
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(20.dp))
             Button(
                 onClick = onUseSystemCamera,
                 shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CobaltPrimary,
+                    contentColor = StudioWhite,
+                ),
                 modifier = Modifier
+                    .fillMaxWidth()
                     .height(48.dp)
                     .testTag("hd_camera_unavailable_system_button"),
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.CameraAlt,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.camera_action_use_system))
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, StudioWhite.copy(alpha = 0.35f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioWhite),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("hd_camera_unavailable_retry_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.camera_action_retry))
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(
+                onClick = onClose,
+                colors = ButtonDefaults.textButtonColors(contentColor = StudioWhite.copy(alpha = 0.86f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("hd_camera_unavailable_close_button"),
+            ) {
+                Text(stringResource(R.string.camera_action_upload_instead))
             }
         }
     }

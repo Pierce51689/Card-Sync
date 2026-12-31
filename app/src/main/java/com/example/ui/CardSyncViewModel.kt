@@ -21,6 +21,7 @@ import com.example.model.TradingCard
 import com.example.model.UserProfile
 import com.example.model.buildStandardDescription
 import com.example.network.EbayBusinessPoliciesLookup
+import com.example.network.EbayInventoryLocationEntry
 import com.example.network.MarketPriceService
 import com.example.network.MarketplaceCrossListService
 import com.example.util.SafeFileReader
@@ -281,6 +282,12 @@ class CardSyncViewModel(
 
     private val _ebayPoliciesState = MutableStateFlow<UiState<EbayBusinessPoliciesLookup>?>(null)
     val ebayPoliciesState: StateFlow<UiState<EbayBusinessPoliciesLookup>?> = _ebayPoliciesState.asStateFlow()
+
+    private val _isCreatingEbayLocation = MutableStateFlow(false)
+    val isCreatingEbayLocation: StateFlow<Boolean> = _isCreatingEbayLocation.asStateFlow()
+
+    private val _ebayLocationFeedback = MutableStateFlow<String?>(null)
+    val ebayLocationFeedback: StateFlow<String?> = _ebayLocationFeedback.asStateFlow()
 
     private var reprocessJob: Job? = null
 
@@ -1274,24 +1281,85 @@ class CardSyncViewModel(
         }
     }
 
-    fun fetchEbayBusinessPolicies() {
+    fun fetchEbayBusinessPolicies(
+        marketplaceId: String = "EBAY_US",
+        overrideOAuthToken: String? = null,
+    ) {
         viewModelScope.launch {
+            _ebayLocationFeedback.value = null
             _ebayPoliciesState.value = UiState.Loading
-            crossListService.fetchEbayBusinessPolicies().fold(
+            crossListService.fetchEbayBusinessPolicies(
+                marketplaceId = marketplaceId,
+                overrideOAuthToken = overrideOAuthToken,
+            ).fold(
                 onSuccess = { lookup ->
                     _ebayPoliciesState.value = UiState.Success(lookup)
                 },
                 onFailure = { err ->
                     _ebayPoliciesState.value = UiState.Error(
-                        err.localizedMessage ?: "Unable to fetch eBay business policies."
+                        err.localizedMessage ?: "Unable to fetch eBay business policies and locations."
                     )
                 },
             )
         }
     }
 
+    fun createEbayInventoryLocation(
+        merchantLocationKey: String,
+        locationName: String,
+        city: String,
+        stateOrProvince: String,
+        postalCode: String,
+        country: String = "US",
+        overrideOAuthToken: String? = null,
+    ) {
+        viewModelScope.launch {
+            _isCreatingEbayLocation.value = true
+            _ebayLocationFeedback.value = null
+            try {
+                crossListService.createEbayInventoryLocation(
+                    merchantLocationKey = merchantLocationKey,
+                    locationName = locationName,
+                    city = city,
+                    stateOrProvince = stateOrProvince,
+                    postalCode = postalCode,
+                    country = country,
+                    overrideOAuthToken = overrideOAuthToken,
+                ).fold(
+                    onSuccess = { created ->
+                        _ebayLocationFeedback.value =
+                            "Created inventory location \"${created.merchantLocationKey}\". Copy it to EBAY_MERCHANT_LOCATION_KEY in AI Studio Secrets."
+                        val current = (_ebayPoliciesState.value as? UiState.Success)?.data
+                        if (current != null) {
+                            val updatedLocations: List<EbayInventoryLocationEntry> =
+                                listOf(created) + current.inventoryLocations.filterNot {
+                                    it.merchantLocationKey == created.merchantLocationKey
+                                }
+                            _ebayPoliciesState.value = UiState.Success(
+                                current.copy(inventoryLocations = updatedLocations)
+                            )
+                        } else {
+                            _ebayPoliciesState.value = UiState.Success(
+                                EbayBusinessPoliciesLookup(
+                                    inventoryLocations = listOf(created),
+                                )
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _ebayLocationFeedback.value =
+                            err.localizedMessage ?: "Unable to create eBay inventory location."
+                    },
+                )
+            } finally {
+                _isCreatingEbayLocation.value = false
+            }
+        }
+    }
+
     fun clearEbayBusinessPolicies() {
         _ebayPoliciesState.value = null
+        _ebayLocationFeedback.value = null
     }
 
     private fun unwrapFirestoreError(error: Throwable): Throwable {

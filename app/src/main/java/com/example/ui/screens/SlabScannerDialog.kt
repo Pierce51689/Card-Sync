@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -53,10 +54,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -89,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -97,6 +101,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.export.CsvAndShareExporter
@@ -112,6 +117,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -385,6 +391,7 @@ fun SlabScannerDialog(
                                         )
                                     }
                                 },
+                                onSwitchToManual = { selectedTab = 1 },
                                 modifier = Modifier
                                     .widthIn(max = 560.dp)
                                     .fillMaxSize(),
@@ -593,6 +600,7 @@ fun SlabScannerDialog(
 private fun SlabLiveCameraView(
     pauseScanning: Boolean,
     onBarcodeDetected: (String) -> Unit,
+    onSwitchToManual: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -601,8 +609,26 @@ private fun SlabLiveCameraView(
     val latestPaused by rememberUpdatedState(pauseScanning)
     val latestCallback by rememberUpdatedState(onBarcodeDetected)
     var torchEnabled by remember { mutableStateOf(false) }
+    var isStreaming by remember { mutableStateOf(false) }
+    var cameraUnavailable by remember { mutableStateOf(false) }
+    var retryAttempt by remember { mutableIntStateOf(0) }
+
+    val previewView = remember(context, retryAttempt) {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
 
     val scanner = remember { BarcodeScanning.getClient(buildSlabScannerOptions()) }
+    DisposableEffect(scanner) {
+        onDispose { scanner.close() }
+    }
+
     val controller = remember(context) {
         val analysisSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
@@ -622,11 +648,37 @@ private fun SlabLiveCameraView(
         }
     }
 
-    DisposableEffect(lifecycleOwner, controller, scanner) {
+    LaunchedEffect(retryAttempt, isStreaming, cameraUnavailable) {
+        if (!isStreaming && !cameraUnavailable) {
+            delay(6000L)
+            if (!isStreaming && !cameraUnavailable) {
+                CameraResolutionAnalytics.recordWarning("SLAB", "Slab scanner preview did not start within 6s.")
+                cameraUnavailable = true
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, controller, scanner, previewView, retryAttempt, cameraUnavailable) {
+        if (cameraUnavailable) {
+            return@DisposableEffect onDispose {}
+        }
+
+        var disposed = false
         var lastDispatchedRaw: String? = null
-        controller.torchState.observe(lifecycleOwner) { ts ->
+        var cameraStateObserver: Observer<CameraState>? = null
+        var observedInfo: androidx.camera.core.CameraInfo? = null
+        val streamObserver = Observer<PreviewView.StreamState> { state ->
+            if (state == PreviewView.StreamState.STREAMING) {
+                isStreaming = true
+            }
+        }
+        val torchObserver = Observer<Int> { ts ->
             torchEnabled = ts == TorchState.ON
         }
+
+        previewView.controller = controller
+        previewView.previewStreamState.observe(lifecycleOwner, streamObserver)
+        controller.torchState.observe(lifecycleOwner, torchObserver)
         controller.setImageAnalysisAnalyzer(
             mainExecutor,
             MlKitAnalyzer(
@@ -645,12 +697,30 @@ private fun SlabLiveCameraView(
                 }
             },
         )
-        controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-        controller.bindToLifecycle(lifecycleOwner)
+        runCatching {
+            controller.cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+            controller.bindToLifecycle(lifecycleOwner)
+        }.onFailure { err ->
+            CameraResolutionAnalytics.recordWarning("SLAB", "Slab scanner bind failed: ${err.localizedMessage ?: err.javaClass.simpleName}")
+            cameraUnavailable = true
+        }
         controller.initializationFuture.addListener(
             {
+                if (disposed || cameraUnavailable) return@addListener
                 runCatching {
-                    val info = controller.cameraInfo ?: return@runCatching
+                    val info = controller.cameraInfo ?: run {
+                        cameraUnavailable = true
+                        return@runCatching
+                    }
+                    observedInfo = info
+                    cameraStateObserver = Observer<CameraState> { state ->
+                        val error = state.error ?: return@Observer
+                        CameraResolutionAnalytics.recordWarning("SLAB", "Slab camera error (${error.code}, ${error.type})")
+                        if (error.type == CameraState.ErrorType.CRITICAL || !isStreaming) {
+                            cameraUnavailable = true
+                        }
+                    }.also { info.cameraState.observe(lifecycleOwner, it) }
+
                     val map = Camera2CameraInfo.from(info)
                         .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     val bestYuv = map?.getOutputSizes(ImageFormat.YUV_420_888)
@@ -661,15 +731,20 @@ private fun SlabLiveCameraView(
                         analysisWidth = bestYuv?.width ?: 1920,
                         analysisHeight = bestYuv?.height ?: 1440,
                     )
+                }.onFailure {
+                    cameraUnavailable = true
                 }
             },
             mainExecutor,
         )
         onDispose {
+            disposed = true
+            previewView.previewStreamState.removeObserver(streamObserver)
+            controller.torchState.removeObserver(torchObserver)
+            cameraStateObserver?.let { observedInfo?.cameraState?.removeObserver(it) }
             runCatching { controller.clearImageAnalysisAnalyzer() }
             runCatching { controller.enableTorch(false) }
             runCatching { controller.unbind() }
-            scanner.close()
         }
     }
 
@@ -678,72 +753,144 @@ private fun SlabLiveCameraView(
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.inverseSurface),
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PreviewView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                    this.controller = controller
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Targeting frame overlay
-        Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(
-                2.dp,
-                if (pauseScanning) EmeraldGain else MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.85f),
-            ),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.78f)
-                .height(170.dp),
-        ) {}
-
-        // Hint pill
-        Surface(
-            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.78f),
-            shape = RoundedCornerShape(999.dp),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 18.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.slab_camera_hint),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.inverseOnSurface,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
-
-        // Torch toggle
-        IconButton(
-            onClick = {
-                val next = !torchEnabled
-                torchEnabled = next
-                runCatching { controller.enableTorch(next) }
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp)
-                .background(
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(999.dp),
+        if (cameraUnavailable) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VideocamOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(40.dp),
                 )
-                .testTag("slab_torch_toggle_button"),
-        ) {
-            Icon(
-                imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                contentDescription = stringResource(R.string.cd_slab_torch),
-                tint = MaterialTheme.colorScheme.inverseOnSurface,
-            )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.camera_unavailable_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.slab_ios_notice_compact),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            isStreaming = false
+                            cameraUnavailable = false
+                            retryAttempt += 1
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("slab_camera_retry_button"),
+                    ) {
+                        Text(stringResource(R.string.camera_action_retry))
+                    }
+                    Button(
+                        onClick = onSwitchToManual,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("slab_camera_manual_fallback_button"),
+                    ) {
+                        Text(stringResource(R.string.slab_tab_manual))
+                    }
+                }
+            }
+        } else {
+            androidx.compose.runtime.key(retryAttempt) {
+                AndroidView(
+                    factory = { previewView },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Targeting frame overlay
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    2.dp,
+                    if (pauseScanning) EmeraldGain else MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.85f),
+                ),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.78f)
+                    .height(170.dp),
+            ) {}
+
+            // Hint pill
+            Surface(
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.slab_camera_hint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+
+            // Torch toggle
+            IconButton(
+                onClick = {
+                    val next = !torchEnabled
+                    torchEnabled = next
+                    runCatching { controller.enableTorch(next) }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .background(
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                    .testTag("slab_torch_toggle_button"),
+            ) {
+                Icon(
+                    imageVector = if (torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                    contentDescription = stringResource(R.string.cd_slab_torch),
+                    tint = MaterialTheme.colorScheme.inverseOnSurface,
+                )
+            }
         }
     }
 }

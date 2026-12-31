@@ -14,11 +14,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -107,6 +109,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -256,8 +259,19 @@ private fun HighResCameraViewfinder(
     val focusRetryHint = stringResource(R.string.camera_focus_retry)
     val torchHint = stringResource(R.string.camera_torch_active)
     val captureErrorMsg = stringResource(R.string.camera_capture_error)
+    val reasonInUse = stringResource(R.string.camera_unavailable_reason_in_use)
+    val reasonDisabled = stringResource(R.string.camera_unavailable_reason_disabled)
+    val reasonTimeout = stringResource(R.string.camera_unavailable_reason_timeout)
 
-    val previewView = remember(context) {
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var isCameraUnavailable by remember { mutableStateOf(false) }
+    var unavailableReason by remember { mutableStateOf<String?>(null) }
+    var isPreviewStreaming by remember { mutableStateOf(false) }
+    var retryAttempt by remember { mutableIntStateOf(0) }
+
+    val previewView = remember(context, retryAttempt) {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -270,11 +284,6 @@ private fun HighResCameraViewfinder(
             setBackgroundColor(android.graphics.Color.BLACK)
         }
     }
-
-    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var boundCamera by remember { mutableStateOf<Camera?>(null) }
-    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
-    var isCameraUnavailable by remember { mutableStateOf(false) }
 
     var resolutionBadge by remember { mutableStateOf(initBadge) }
     var previewAspectRatio by remember { mutableStateOf<Float?>(null) }
@@ -312,6 +321,22 @@ private fun HighResCameraViewfinder(
         }
     }
 
+    // Surface clear fallback UI (including iPhone/iOS notice) if a remote preview or virtual
+    // camera stays stuck on a black frame without throwing a synchronous bind exception.
+    LaunchedEffect(retryAttempt, isPreviewStreaming, isCameraUnavailable) {
+        if (!isPreviewStreaming && !isCameraUnavailable) {
+            delay(6000L)
+            if (!isPreviewStreaming && !isCameraUnavailable) {
+                CameraResolutionAnalytics.recordWarning(
+                    category = "STREAM",
+                    message = "Camera preview did not reach STREAMING state within 6s.",
+                )
+                unavailableReason = reasonTimeout
+                isCameraUnavailable = true
+            }
+        }
+    }
+
     // Track physical device orientation for crisp upright EXIF tags on captured JPEGs.
     DisposableEffect(context) {
         val listener = object : OrientationEventListener(context) {
@@ -336,10 +361,20 @@ private fun HighResCameraViewfinder(
     }
 
     // Bind CameraX Preview + maximum-resolution ImageCapture.
-    DisposableEffect(lifecycleOwner, previewView) {
+    // Including isCameraUnavailable in the key guarantees onDispose releases camera hardware
+    // immediately on async errors or stream timeouts.
+    DisposableEffect(lifecycleOwner, previewView, retryAttempt, isCameraUnavailable) {
+        if (isCameraUnavailable) {
+            return@DisposableEffect onDispose {}
+        }
+
         var disposed = false
         var localProvider: ProcessCameraProvider? = null
         var localCamera: Camera? = null
+        var streamObserver: Observer<PreviewView.StreamState>? = null
+        var cameraStateObserver: Observer<CameraState>? = null
+        var zoomObserver: Observer<ZoomState>? = null
+        var torchObserver: Observer<Int>? = null
 
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
@@ -357,6 +392,7 @@ private fun HighResCameraViewfinder(
                     }
                     if (selector == null) {
                         CameraResolutionAnalytics.recordWarning("BIND", "No hardware back or front camera available.")
+                        unavailableReason = reasonTimeout
                         isCameraUnavailable = true
                         return@addListener
                     }
@@ -417,24 +453,46 @@ private fun HighResCameraViewfinder(
                         }
                     }
                     updateResolutionAndAnalytics()
-                    previewView.previewStreamState.observe(lifecycleOwner) { streamState ->
+
+                    streamObserver = Observer<PreviewView.StreamState> { streamState ->
                         if (streamState == PreviewView.StreamState.STREAMING) {
+                            isPreviewStreaming = true
                             updateResolutionAndAnalytics()
                         }
-                    }
+                    }.also { previewView.previewStreamState.observe(lifecycleOwner, it) }
 
                     val info = camera.cameraInfo
                     hasFlashUnit = info.hasFlashUnit()
-                    info.zoomState.observe(lifecycleOwner) { zs ->
-                        if (zs != null) {
-                            minZoom = zs.minZoomRatio
-                            maxZoom = zs.maxZoomRatio
-                            currentZoom = zs.zoomRatio
+
+                    cameraStateObserver = Observer<CameraState> { state ->
+                        val error = state.error ?: return@Observer
+                        CameraResolutionAnalytics.recordWarning(
+                            category = "CAMERA_STATE",
+                            message = "CameraX state error (${error.code}, ${error.type}): ${error.cause?.localizedMessage ?: "unknown"}",
+                        )
+                        if (error.type == CameraState.ErrorType.CRITICAL || !isPreviewStreaming) {
+                            unavailableReason = when (error.code) {
+                                CameraState.ERROR_CAMERA_IN_USE,
+                                CameraState.ERROR_MAX_CAMERAS_IN_USE,
+                                -> reasonInUse
+                                CameraState.ERROR_CAMERA_DISABLED -> reasonDisabled
+                                else -> context.getString(R.string.camera_unavailable_reason_generic, error.code)
+                            }
+                            isPreviewStreaming = false
+                            isCameraUnavailable = true
                         }
-                    }
-                    info.torchState.observe(lifecycleOwner) { ts ->
+                    }.also { info.cameraState.observe(lifecycleOwner, it) }
+
+                    zoomObserver = Observer<ZoomState> { zs ->
+                        minZoom = zs.minZoomRatio
+                        maxZoom = zs.maxZoomRatio
+                        currentZoom = zs.zoomRatio
+                    }.also { info.zoomState.observe(lifecycleOwner, it) }
+
+                    torchObserver = Observer<Int> { ts ->
                         isTorchOn = ts == TorchState.ON
-                    }
+                    }.also { info.torchState.observe(lifecycleOwner, it) }
+
                     val exp = info.exposureState
                     exposureUi = ExposureUiState(
                         isSupported = exp.isExposureCompensationSupported,
@@ -449,6 +507,7 @@ private fun HighResCameraViewfinder(
                         category = "BIND",
                         message = "CameraX bind failed: ${e.localizedMessage ?: e.javaClass.simpleName}",
                     )
+                    unavailableReason = null
                     isCameraUnavailable = true
                 }
             },
@@ -457,6 +516,10 @@ private fun HighResCameraViewfinder(
 
         onDispose {
             disposed = true
+            streamObserver?.let { previewView.previewStreamState.removeObserver(it) }
+            cameraStateObserver?.let { localCamera?.cameraInfo?.cameraState?.removeObserver(it) }
+            zoomObserver?.let { localCamera?.cameraInfo?.zoomState?.removeObserver(it) }
+            torchObserver?.let { localCamera?.cameraInfo?.torchState?.removeObserver(it) }
             runCatching { localCamera?.cameraControl?.enableTorch(false) }
             runCatching { localProvider?.unbindAll() }
             boundCamera = null
@@ -704,12 +767,24 @@ private fun HighResCameraViewfinder(
                 .background(Color.Black),
         ) {
             if (isCameraUnavailable) {
-                CameraUnavailableOverlay(onUseSystemCamera = handleUseSystemCamera)
-            } else {
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier.fillMaxSize(),
+                CameraUnavailableOverlay(
+                    unavailableReason = unavailableReason,
+                    onRetry = {
+                        unavailableReason = null
+                        isPreviewStreaming = false
+                        isCameraUnavailable = false
+                        retryAttempt += 1
+                    },
+                    onUseSystemCamera = handleUseSystemCamera,
+                    onClose = onClose,
                 )
+            } else {
+                androidx.compose.runtime.key(retryAttempt) {
+                    AndroidView(
+                        factory = { previewView },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 // Separate pointerInput modifiers so tap-to-focus and pinch-to-zoom both respond smoothly.
                 Box(

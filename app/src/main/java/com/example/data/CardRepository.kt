@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
@@ -12,6 +13,7 @@ import com.example.model.PriceSnapshot
 import com.example.model.TradingCard
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.AggregateSource
@@ -67,14 +69,25 @@ class CardRepository(
         emitAll(
             db.collection("users").document(userId)
                 .snapshots()
-                .map { snapshot ->
-                    snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
+                .map { snapshot -> parseUserProfile(snapshot) }
                 .catch { error ->
                     unwrapAndLog(error, OperationType.GET, path, userId)
                     throw error
                 }
         )
+    }
+
+    private fun parseUserProfile(snapshot: DocumentSnapshot): UserProfile? {
+        if (!snapshot.exists()) return null
+        return try {
+            snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: RuntimeException) {
+            val raw = snapshot.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return null
+            runCatching {
+                Log.w("CardRepository", "Coerced legacy UserProfile field on users/${snapshot.id}: ${e.message}")
+            }
+            mapUserProfileFromData(snapshot.id, raw)
+        }
     }
 
     /**
@@ -275,6 +288,25 @@ class CardRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 docRef.set(payload).await()
+            } else {
+                val rawSync = snap.get("dailySyncEnabled")
+                if (rawSync !is Boolean) {
+                    val coerced = coerceLegacyBoolean(rawSync, defaultValue = true)
+                    try {
+                        docRef.update(
+                            mapOf(
+                                "dailySyncEnabled" to coerced,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        runCatching {
+                            Log.w("CardRepository", "Unable to repair legacy dailySyncEnabled field on $path", e)
+                        }
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -808,5 +840,31 @@ class CardRepository(
 
         fun currentDateKey(): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        internal fun coerceLegacyBoolean(raw: Any?, defaultValue: Boolean): Boolean = when (raw) {
+            is Boolean -> raw
+            is String -> when (raw.trim().lowercase(Locale.US)) {
+                "true", "1", "yes", "on" -> true
+                "false", "0", "no", "off" -> false
+                else -> defaultValue
+            }
+            is Number -> raw.toDouble() != 0.0
+            else -> defaultValue
+        }
+
+        internal fun mapUserProfileFromData(id: String, data: Map<String, Any?>): UserProfile =
+            UserProfile(
+                id = id,
+                userId = (data["userId"] as? String).orEmpty(),
+                displayName = (data["displayName"] as? String).orEmpty(),
+                shopifyDomain = (data["shopifyDomain"] as? String).orEmpty(),
+                dailySyncEnabled = coerceLegacyBoolean(data["dailySyncEnabled"], defaultValue = true),
+                defaultMarginPercent = (data["defaultMarginPercent"] as? Number)?.toLong()
+                    ?: (data["defaultMarginPercent"] as? String)?.trim()?.toLongOrNull()
+                    ?: 10L,
+                lastGlobalSyncAt = data["lastGlobalSyncAt"] as? Timestamp,
+                createdAt = data["createdAt"] as? Timestamp,
+                updatedAt = data["updatedAt"] as? Timestamp,
+            )
     }
 }
